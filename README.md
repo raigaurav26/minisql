@@ -16,7 +16,7 @@ SQL text ──► Lexer ──► Parser ──► AST ──► Planner ──
 Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
 
 - [x] **Day 1: Tokenizer.** Hand-written single-pass lexer with keywords, quoted identifiers, string escapes, numbers with exponents, comments, and line/column tracking.
-- [ ] Day 2: Parser and AST
+- [x] **Day 2: Parser and AST.** Recursive-descent parser for full `SELECT` statements (joins, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`/`OFFSET`), expression precedence, `CASE`, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, and an AST that prints itself back to SQL.
 - [ ] Day 3: Types and CSV tables
 - [ ] Day 4: Executor (scan, filter, project)
 - [ ] Day 5: `ORDER BY`, `LIMIT`, `DISTINCT`, `LIKE`, `IN`, `CASE`
@@ -59,6 +59,46 @@ Unterminated string literal at line 1, column 37
                                       ^
 ```
 
+## The parser
+
+`Parser.parse(sql)` builds an AST from Java records (`Select`, `FromItem`, `Expr`). Every node prints itself back to SQL with `toSql()`, fully parenthesised, which makes precedence easy to check:
+
+```java
+Parser.parseExpression("a = 1 OR b = 2 AND NOT c").toSql();
+// ((a = 1) OR ((b = 2) AND (NOT c)))
+
+Parser.parse("SELECT city, COUNT(*) n FROM orders o JOIN customers c ON o.cid = c.id GROUP BY city");
+```
+
+Operator precedence, lowest first:
+
+| Level | Operators |
+|-------|-----------|
+| 1 | `OR` |
+| 2 | `AND` |
+| 3 | `NOT` |
+| 4 | `=` `<>` `<` `<=` `>` `>=` `IS [NOT] NULL` `[NOT] IN` `[NOT] BETWEEN` `[NOT] LIKE` |
+| 5 | `\|\|` |
+| 6 | `+` `-` |
+| 7 | `*` `/` `%` |
+| 8 | unary `-` `+` |
+
+Design choices:
+
+- Binary operators are left-associative: `1 - 2 - 3` is `(1 - 2) - 3`.
+- Comparisons don't chain. `a = b = c` is an error with a hint to use `AND` or parentheses.
+- Nesting deeper than 200 levels is rejected with a syntax error instead of a `StackOverflowError`.
+- Joins are left-deep: `a JOIN b ... LEFT JOIN c ...` becomes `(a JOIN b) LEFT JOIN c`. `FROM a, b` is a `CROSS JOIN`.
+- Parse errors say what was expected and what was found, with the line and column:
+
+```
+Expected ON and a join condition but found 'WHERE' at line 1, column 24
+  SELECT * FROM a JOIN b WHERE x = 1
+                         ^
+```
+
+Tests include 300 random expression trees that are printed and parsed again to check that printing and parsing agree.
+
 ## Build and test
 
 Requires Java 21 and Maven.
@@ -72,5 +112,7 @@ mvn verify
 ```
 src/main/java/com/minisql/
   lexer/    Token, TokenType, Lexer
+  parser/   Parser (recursive descent)
+  ast/      Select, FromItem, SelectItem, OrderItem, Expr and operators
   error/    SqlSyntaxException
 ```
