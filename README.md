@@ -17,7 +17,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 
 - [x] **Day 1: Tokenizer.** Hand-written single-pass lexer with keywords, quoted identifiers, string escapes, numbers with exponents, comments, and line/column tracking.
 - [x] **Day 2: Parser and AST.** Recursive-descent parser for full `SELECT` statements (joins, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`/`OFFSET`), expression precedence, `CASE`, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, and an AST that prints itself back to SQL.
-- [ ] Day 3: Types and CSV tables
+- [x] **Day 3: Types and CSV tables.** RFC 4180 CSV reader, per-column type inference (`INT`, `DOUBLE`, `BOOL`, `TEXT`), optional typed headers, and a catalog that maps a folder of CSV files to tables.
 - [ ] Day 4: Executor (scan, filter, project)
 - [ ] Day 5: `ORDER BY`, `LIMIT`, `DISTINCT`, `LIKE`, `IN`, `CASE`
 - [ ] Day 6: `GROUP BY` and aggregates
@@ -99,6 +99,32 @@ Expected ON and a join condition but found 'WHERE' at line 1, column 24
 
 Tests include 300 random expression trees that are printed and parsed again to check that printing and parsing agree.
 
+## Tables are CSV files
+
+Point the engine at a folder and every `.csv` file in it is a table: `data/customers.csv` is the table `customers`. The repo ships a small sample in [`data/`](data).
+
+```csv
+id,name,city,pincode,age,premium
+1,Aarav Shah,Mumbai,400001,29,true
+6,"Sharma, Ananya",Mumbai,400050,37,true
+5,Rohan Das,Kolkata,700001,,false
+```
+
+```java
+Catalog catalog = new CsvCatalog(Path.of("data"));
+Table customers = catalog.table("customers");
+customers.schema();  // (id INT, name TEXT, city TEXT, pincode INT, age INT, premium BOOL)
+```
+
+How column types are chosen:
+
+- Each column gets the narrowest type that fits every value: `INT`, then `DOUBLE`, then `BOOL`, else `TEXT`.
+- An empty cell is `NULL` and does not affect the type. A quoted empty cell `""` is an empty string.
+- Numbers with leading zeros such as `007` keep the column `TEXT`, so PIN codes and phone numbers don't lose their zeros.
+- A header can set the type itself, for example `pincode:text` or `amount:double`. Values that don't fit are reported with the file, line and column.
+
+The CSV reader follows RFC 4180: quoted fields can hold commas, line breaks and `""` quotes, and it accepts `\n`, `\r\n` and `\r` line endings and a UTF-8 byte order mark. Loaded tables are cached and reloaded when the file changes. Table names are matched against the folder listing rather than turned into a path, so a name like `../secret` cannot read files outside the folder.
+
 ## Build and test
 
 Requires Java 21 and Maven.
@@ -114,5 +140,8 @@ src/main/java/com/minisql/
   lexer/    Token, TokenType, Lexer
   parser/   Parser (recursive descent)
   ast/      Select, FromItem, SelectItem, OrderItem, Expr and operators
-  error/    SqlSyntaxException
+  types/    DataType, Values (comparison, parsing, display)
+  csv/      CsvReader (streaming RFC 4180)
+  catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
+  error/    SqlSyntaxException, CsvFormatException, CatalogException
 ```

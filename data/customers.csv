@@ -1,0 +1,9 @@
+id,name,city,pincode,age,premium
+1,Aarav Shah,Mumbai,400001,29,true
+2,Diya Patel,Pune,411001,34,false
+3,Kabir Rao,Bengaluru,560001,41,true
+4,Meera Iyer,Chennai,600001,23,false
+5,Rohan Das,Kolkata,700001,,false
+6,"Sharma, Ananya",Mumbai,400050,37,true
+7,Ishaan Gupta,Thane,400601,52,false
+8,Neha Kulkarni,Pune,411038,31,

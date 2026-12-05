@@ -1,0 +1,11 @@
+id,customer_id,product,quantity,amount,ordered_on
+101,1,Mechanical keyboard,1,4499.00,2026-11-02
+102,2,USB-C hub,2,2598.50,2026-11-03
+103,1,Monitor arm,1,3199.00,2026-11-05
+104,3,"27"" monitor",1,18999.00,2026-11-05
+105,6,Webcam,1,2749.00,2026-11-08
+106,4,Laptop stand,3,3897.00,2026-11-09
+107,3,Noise-cancelling headphones,1,12990.00,2026-11-12
+108,7,Desk lamp,2,1798.00,2026-11-14
+109,9,Mouse pad,1,399.00,2026-11-15
+110,2,Wireless mouse,1,1299.00,2026-11-18
