@@ -18,7 +18,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 1: Tokenizer.** Hand-written single-pass lexer with keywords, quoted identifiers, string escapes, numbers with exponents, comments, and line/column tracking.
 - [x] **Day 2: Parser and AST.** Recursive-descent parser for full `SELECT` statements (joins, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`/`OFFSET`), expression precedence, `CASE`, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, and an AST that prints itself back to SQL.
 - [x] **Day 3: Types and CSV tables.** RFC 4180 CSV reader, per-column type inference (`INT`, `DOUBLE`, `BOOL`, `TEXT`), optional typed headers, and a catalog that maps a folder of CSV files to tables.
-- [ ] Day 4: Executor (scan, filter, project)
+- [x] **Day 4: Executor.** Expression compiler with up-front type checking and SQL three-valued `NULL` logic, Volcano-style operators (scan, filter, project), scalar functions, and a `QueryEngine` that runs `SELECT ... FROM ... WHERE` over CSV tables.
 - [ ] Day 5: `ORDER BY`, `LIMIT`, `DISTINCT`, `LIKE`, `IN`, `CASE`
 - [ ] Day 6: `GROUP BY` and aggregates
 - [ ] Day 7: Joins (nested-loop and hash)
@@ -125,6 +125,38 @@ How column types are chosen:
 
 The CSV reader follows RFC 4180: quoted fields can hold commas, line breaks and `""` quotes, and it accepts `\n`, `\r\n` and `\r` line endings and a UTF-8 byte order mark. Loaded tables are cached and reloaded when the file changes. Table names are matched against the folder listing rather than turned into a path, so a name like `../secret` cannot read files outside the folder.
 
+## Running queries
+
+```java
+QueryEngine engine = new QueryEngine(new CsvCatalog(Path.of("data")));
+System.out.print(engine.execute(
+        "SELECT name, age FROM customers WHERE city = 'Pune'").format());
+```
+
+```
++---------------+-----+
+| name          | age |
++---------------+-----+
+| Diya Patel    |  34 |
+| Neha Kulkarni |  31 |
++---------------+-----+
+2 rows
+```
+
+How a query runs:
+
+1. **Plan.** The engine builds a chain of operators: `Project(select list) ← Filter(WHERE) ← TableScan(table)`.
+2. **Compile expressions.** Each expression is compiled once against the columns of its input. Column names become row positions and types are checked, so `SELECT name + 1 FROM customers` fails before any row is read, even if no row would match.
+3. **Pull rows.** Operators follow the Volcano model: each `next()` call asks the child for one row, so rows stream through the plan without intermediate copies.
+
+`NULL` follows SQL rules:
+
+- Arithmetic, comparisons and `||` with `NULL` give `NULL`. `NULL = NULL` is `NULL`, not `TRUE`; use `IS NULL`.
+- `AND`, `OR` and `NOT` use three-valued logic: `FALSE AND NULL` is `FALSE`, `TRUE OR NULL` is `TRUE`, `TRUE AND NULL` is `NULL`.
+- `WHERE` keeps a row only when the condition is `TRUE`. A customer with no age appears in neither `age > 30` nor `NOT age > 30`.
+
+Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE`.
+
 ## Build and test
 
 Requires Java 21 and Maven.
@@ -143,5 +175,6 @@ src/main/java/com/minisql/
   types/    DataType, Values (comparison, parsing, display)
   csv/      CsvReader (streaming RFC 4180)
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
-  error/    SqlSyntaxException, CsvFormatException, CatalogException
+  exec/     QueryEngine, ExprCompiler, Functions, operators (TableScan, Filter, Project, SingleRow)
+  error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```

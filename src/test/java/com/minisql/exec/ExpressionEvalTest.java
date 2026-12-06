@@ -1,0 +1,203 @@
+package com.minisql.exec;
+
+import com.minisql.catalog.Catalog;
+import com.minisql.catalog.Table;
+import com.minisql.error.CatalogException;
+import com.minisql.error.QueryException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Expressions evaluated with {@code SELECT expr} and no table. */
+class ExpressionEvalTest {
+
+    private static final QueryEngine ENGINE = new QueryEngine(new Catalog() {
+        @Override
+        public Table table(String name) {
+            throw new CatalogException("no tables");
+        }
+
+        @Override
+        public List<String> tableNames() {
+            return List.of();
+        }
+    });
+
+    private static Object eval(String expr) {
+        QueryResult r = ENGINE.execute("SELECT " + expr);
+        assertEquals(1, r.rowCount());
+        return r.get(0, 0);
+    }
+
+    private static QueryException fails(String expr) {
+        return assertThrows(QueryException.class, () -> ENGINE.execute("SELECT " + expr));
+    }
+
+    @Test
+    void integerArithmetic() {
+        assertEquals(7L, eval("1 + 2 * 3"));
+        assertEquals(9L, eval("(1 + 2) * 3"));
+        assertEquals(-4L, eval("1 - 5"));
+        assertEquals(3L, eval("7 / 2"), "integer division truncates");
+        assertEquals(-3L, eval("-7 / 2"));
+        assertEquals(1L, eval("7 % 2"));
+        assertEquals(5L, eval("- -5"));
+        assertEquals(5L, eval("+5"));
+    }
+
+    @Test
+    void mixedArithmeticIsDouble() {
+        assertEquals(3.5, eval("7 / 2.0"));
+        assertEquals(3.0, eval("1.5 * 2"));
+        assertEquals(0.5, eval("2.5 % 1"));
+    }
+
+    @Test
+    void overflowIsAnErrorNotWraparound() {
+        assertEquals("Integer overflow in 9223372036854775807 + 1", fails("9223372036854775807 + 1").getMessage());
+        assertTrue(fails("4611686018427387904 * 2").getMessage().startsWith("Integer overflow"));
+    }
+
+    @Test
+    void divisionByZero() {
+        assertEquals("Division by zero", fails("1 / 0").getMessage());
+        assertEquals("Division by zero", fails("1 % 0").getMessage());
+        assertEquals("Division by zero", fails("1.5 / 0").getMessage());
+    }
+
+    @Test
+    void nullPropagates() {
+        assertNull(eval("1 + NULL"));
+        assertNull(eval("NULL * 2.5"));
+        assertNull(eval("-NULL"));
+        assertNull(eval("NULL = NULL"), "NULL is not equal to itself");
+        assertNull(eval("1 < NULL"));
+        assertNull(eval("'a' || NULL"));
+        assertNull(eval("NULL / 0"), "NULL short-circuits before the divisor check");
+    }
+
+    @Test
+    void isNull() {
+        assertEquals(true, eval("NULL IS NULL"));
+        assertEquals(false, eval("1 IS NULL"));
+        assertEquals(true, eval("1 IS NOT NULL"));
+        assertEquals(true, eval("(1 + NULL) IS NULL"));
+    }
+
+    @ParameterizedTest(name = "{0} AND {1} = {2}")
+    @CsvSource({
+            "TRUE, TRUE, TRUE", "TRUE, FALSE, FALSE", "TRUE, NULL, NULL",
+            "FALSE, TRUE, FALSE", "FALSE, FALSE, FALSE", "FALSE, NULL, FALSE",
+            "NULL, TRUE, NULL", "NULL, FALSE, FALSE", "NULL, NULL, NULL"})
+    void andTruthTable(String a, String b, String expected) {
+        assertEquals(bool(expected), eval(a + " AND " + b));
+    }
+
+    @ParameterizedTest(name = "{0} OR {1} = {2}")
+    @CsvSource({
+            "TRUE, TRUE, TRUE", "TRUE, FALSE, TRUE", "TRUE, NULL, TRUE",
+            "FALSE, TRUE, TRUE", "FALSE, FALSE, FALSE", "FALSE, NULL, NULL",
+            "NULL, TRUE, TRUE", "NULL, FALSE, NULL", "NULL, NULL, NULL"})
+    void orTruthTable(String a, String b, String expected) {
+        assertEquals(bool(expected), eval(a + " OR " + b));
+    }
+
+    @Test
+    void notTruthTable() {
+        assertEquals(false, eval("NOT TRUE"));
+        assertEquals(true, eval("NOT FALSE"));
+        assertNull(eval("NOT NULL"));
+    }
+
+    @Test
+    void andShortCircuitsOnFalse() {
+        assertEquals(false, eval("FALSE AND 1 / 0 = 1"));
+        assertEquals(true, eval("TRUE OR 1 / 0 = 1"));
+    }
+
+    private static Boolean bool(String s) {
+        return s.equals("NULL") ? null : Boolean.valueOf(s);
+    }
+
+    @Test
+    void comparisons() {
+        assertEquals(true, eval("1 = 1.0"));
+        assertEquals(true, eval("2 > 1.5"));
+        assertEquals(true, eval("'apple' < 'banana'"));
+        assertEquals(true, eval("'a' <> 'b'"));
+        assertEquals(true, eval("FALSE < TRUE"));
+        assertEquals(true, eval("3 >= 3"));
+        assertEquals(false, eval("3 <= 2"));
+    }
+
+    @Test
+    void concatenation() {
+        assertEquals("Hello, world", eval("'Hello, ' || 'world'"));
+        assertEquals("v2", eval("'v' || 2"));
+        assertEquals("x1.5true", eval("'x' || 1.5 || TRUE"));
+    }
+
+    @Test
+    void typeErrorsAreCaughtBeforeRunning() {
+        assertEquals("+ needs a number but got TEXT", fails("'a' + 1").getMessage());
+        assertEquals("Cannot compare INT with TEXT using =", fails("1 = 'a'").getMessage());
+        assertEquals("NOT needs BOOL but got INT", fails("NOT 5").getMessage());
+        assertEquals("AND needs BOOL but got INT", fails("1 AND TRUE").getMessage());
+        assertEquals("unary - needs a number but got BOOL", fails("-TRUE").getMessage());
+    }
+
+    @Test
+    void scalarFunctions() {
+        assertEquals("PUNE", eval("UPPER('Pune')"));
+        assertEquals("pune", eval("lower('PUNE')"));
+        assertEquals(5L, eval("LENGTH('मुंबई')"));
+        assertEquals(5L, eval("ABS(-5)"));
+        assertEquals(2.5, eval("ABS(-2.5)"));
+        assertEquals(3.14, eval("ROUND(3.14159, 2)"));
+        assertEquals(3.0, eval("ROUND(2.5)"));
+        assertEquals(7L, eval("ROUND(7)"));
+        assertEquals("x", eval("COALESCE(NULL, 'x', 'y')"));
+        assertEquals(2.0, eval("COALESCE(NULL, 2, 3.5)"), "mixed numeric COALESCE is DOUBLE");
+        assertNull(eval("COALESCE(NULL, NULL)"));
+        assertNull(eval("UPPER(NULL)"));
+    }
+
+    @Test
+    void functionErrors() {
+        assertEquals("Unknown function FOO", fails("foo(1)").getMessage());
+        assertEquals("UPPER takes 1 argument but got 2", fails("UPPER('a', 'b')").getMessage());
+        assertEquals("ROUND takes 1 or 2 arguments but got 3", fails("ROUND(1, 2, 3)").getMessage());
+        assertEquals("COALESCE takes at least 1 argument but got 0", fails("COALESCE()").getMessage());
+        assertEquals("UPPER needs TEXT but got INT", fails("UPPER(1)").getMessage());
+        assertEquals("COALESCE arguments must have the same type, got INT and TEXT",
+                fails("COALESCE(1, 'a')").getMessage());
+        assertEquals("DISTINCT is only allowed in aggregate functions, not UPPER", fails("UPPER(DISTINCT 'a')").getMessage());
+        assertEquals("Aggregate function COUNT is not supported yet", fails("COUNT(*)").getMessage());
+    }
+
+    @Test
+    void featuresForLaterDays() {
+        assertEquals("IN is not supported yet", fails("1 IN (1, 2)").getMessage());
+        assertEquals("BETWEEN is not supported yet", fails("1 BETWEEN 0 AND 2").getMessage());
+        assertEquals("LIKE is not supported yet", fails("'a' LIKE 'a'").getMessage());
+        assertEquals("CASE is not supported yet", fails("CASE WHEN TRUE THEN 1 END").getMessage());
+    }
+
+    @Test
+    void columnNeedsATable() {
+        assertEquals("Unknown column 'x'", fails("x").getMessage());
+    }
+
+    @Test
+    void outputNamesAndTypes() {
+        QueryResult r = ENGINE.execute("SELECT 1 + 1 AS two, 2.5, 'a' || 'b', NULL");
+        assertEquals(List.of("two", "2.5", "('a' || 'b')", "NULL"), r.columns());
+        assertEquals(java.util.Arrays.asList(
+                com.minisql.types.DataType.INT, com.minisql.types.DataType.DOUBLE,
+                com.minisql.types.DataType.TEXT, null), r.types());
+    }
+}
