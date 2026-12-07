@@ -2,6 +2,7 @@ package com.minisql.exec;
 
 import com.minisql.ast.Expr;
 import com.minisql.ast.FromItem;
+import com.minisql.ast.OrderItem;
 import com.minisql.ast.Select;
 import com.minisql.ast.SelectItem;
 import com.minisql.ast.Statement;
@@ -9,6 +10,7 @@ import com.minisql.catalog.Catalog;
 import com.minisql.error.QueryException;
 import com.minisql.parser.Parser;
 import com.minisql.types.DataType;
+import com.minisql.types.Values;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,11 +18,15 @@ import java.util.List;
 /**
  * Runs SQL against a {@link Catalog}.
  *
- * <p>The plan for a single-table query is a chain of operators:
+ * <p>The plan for a single-table query is a chain of operators, outermost first:
  * <pre>
- *   Project(select list)
- *     Filter(WHERE)
- *       TableScan(table)
+ *   [Project(drop hidden sort columns)]
+ *     [Limit(LIMIT/OFFSET)]
+ *       [Sort(ORDER BY)]
+ *         [Distinct]
+ *           Project(select list + hidden sort columns)
+ *             [Filter(WHERE)]
+ *               TableScan(table)
  * </pre>
  */
 public final class QueryEngine {
@@ -47,23 +53,117 @@ public final class QueryEngine {
             root = new Filter(root, predicate);
         }
 
+        // Select list. itemExprs keeps the AST behind each output column, for ORDER BY matching.
         Scope scope = root.scope();
         List<CompiledExpr> exprs = new ArrayList<>();
         List<BoundColumn> columns = new ArrayList<>();
+        List<Expr> itemExprs = new ArrayList<>();
         for (SelectItem item : select.items()) {
             if (item.expr() instanceof Expr.Star star) {
                 for (int i : scope.expandStar(star)) {
                     BoundColumn c = scope.columns().get(i);
                     exprs.add(new CompiledExpr(row -> row[i], c.type()));
                     columns.add(c);
+                    itemExprs.add(new Expr.ColumnRef(c.table(), c.name()));
                 }
             } else {
                 CompiledExpr e = ExprCompiler.compile(item.expr(), scope);
                 exprs.add(e);
                 columns.add(new BoundColumn(null, outputName(item), e.type()));
+                itemExprs.add(item.expr());
             }
         }
-        return new Project(root, exprs, columns);
+        int visible = exprs.size();
+
+        // ORDER BY keys that are not output columns are computed as hidden extra columns
+        // and removed again after sorting.
+        List<Sort.Key> keys = new ArrayList<>();
+        for (OrderItem order : select.orderBy()) {
+            int index = outputIndex(order.expr(), columns, itemExprs, visible);
+            if (index < 0) {
+                if (select.distinct()) {
+                    throw new QueryException("With SELECT DISTINCT, ORDER BY expressions must appear in the select list: "
+                            + order.expr().toSql());
+                }
+                CompiledExpr e = ExprCompiler.compile(order.expr(), scope);
+                exprs.add(e);
+                columns.add(new BoundColumn(null, order.expr().toSql(), e.type()));
+                index = exprs.size() - 1;
+            }
+            keys.add(new Sort.Key(index, order.descending()));
+        }
+
+        root = new Project(root, exprs, columns);
+        if (select.distinct()) {
+            root = new Distinct(root);
+        }
+        if (!keys.isEmpty()) {
+            root = new Sort(root, keys);
+        }
+        if (select.limit() != null || select.offset() != null) {
+            long limit = select.limit() == null ? Limit.NONE : constantCount(select.limit(), "LIMIT");
+            long offset = select.offset() == null ? 0 : constantCount(select.offset(), "OFFSET");
+            root = new Limit(root, limit, offset);
+        }
+        if (exprs.size() > visible) {
+            List<CompiledExpr> keep = new ArrayList<>();
+            for (int i = 0; i < visible; i++) {
+                int pos = i;
+                keep.add(new CompiledExpr(row -> row[pos], columns.get(i).type()));
+            }
+            root = new Project(root, keep, columns.subList(0, visible));
+        }
+        return root;
+    }
+
+    /**
+     * Output column an ORDER BY key refers to, or -1 if it must be computed from the input.
+     * A key matches by position ({@code ORDER BY 2}), by output name or alias, or by being the
+     * same expression as a select item.
+     */
+    private static int outputIndex(Expr key, List<BoundColumn> columns, List<Expr> itemExprs, int visible) {
+        if (key instanceof Expr.Literal lit && lit.value() instanceof Long n) {
+            if (n < 1 || n > visible) {
+                throw new QueryException("ORDER BY position " + n + " is not in the select list (1 to " + visible + ")");
+            }
+            return (int) (n - 1);
+        }
+        if (key instanceof Expr.ColumnRef ref && ref.table() == null) {
+            List<Integer> matches = new ArrayList<>();
+            for (int i = 0; i < visible; i++) {
+                if (columns.get(i).name().equals(ref.name())) {
+                    matches.add(i);
+                }
+            }
+            if (!matches.isEmpty()
+                    && matches.stream().allMatch(i -> itemExprs.get(i).equals(itemExprs.get(matches.get(0))))) {
+                return matches.get(0);
+            }
+        }
+        for (int i = 0; i < visible; i++) {
+            if (itemExprs.get(i).equals(key)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** LIMIT and OFFSET take a constant, non-negative integer such as {@code 10} or {@code 5 * 2}. */
+    private static long constantCount(Expr expr, String clause) {
+        CompiledExpr c;
+        try {
+            c = ExprCompiler.compile(expr, new Scope(List.of()));
+        } catch (QueryException e) {
+            throw new QueryException(clause + " must be a constant: " + e.getMessage());
+        }
+        Object v = c.evaluate(new Object[0]);
+        if (!(v instanceof Long n)) {
+            throw new QueryException(clause + " must be an integer but got " + (v == null ? "NULL" : Values.typeOf(v)));
+        }
+        if (n < 0) {
+            throw new QueryException(clause + " must not be negative");
+        }
+        return n;
     }
 
     private Operator scan(FromItem from) {
@@ -74,17 +174,8 @@ public final class QueryEngine {
     }
 
     private static void rejectUnsupported(Select s) {
-        if (s.distinct()) {
-            throw ExprCompiler.notYet("SELECT DISTINCT");
-        }
         if (!s.groupBy().isEmpty() || s.having() != null) {
             throw ExprCompiler.notYet("GROUP BY");
-        }
-        if (!s.orderBy().isEmpty()) {
-            throw ExprCompiler.notYet("ORDER BY");
-        }
-        if (s.limit() != null || s.offset() != null) {
-            throw ExprCompiler.notYet("LIMIT/OFFSET");
         }
     }
 

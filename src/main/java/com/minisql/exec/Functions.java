@@ -86,26 +86,12 @@ final class Functions {
 
     private static CompiledExpr coalesce(String shown, List<CompiledExpr> args) {
         arity(shown, args, 1, Integer.MAX_VALUE);
-        DataType type = null;
-        for (CompiledExpr a : args) {
-            DataType t = a.type();
-            if (t == null || t == type) {
-                continue;
-            }
-            if (type == null) {
-                type = t;
-            } else if (type.isNumeric() && t.isNumeric()) {
-                type = DataType.DOUBLE;
-            } else {
-                throw new QueryException(shown + " arguments must have the same type, got " + type + " and " + t);
-            }
-        }
-        boolean toDouble = type == DataType.DOUBLE;
+        DataType type = ExprCompiler.unify(shown + " arguments", args);
         return new CompiledExpr(row -> {
             for (CompiledExpr a : args) {
                 Object v = a.evaluate(row);
                 if (v != null) {
-                    return toDouble && v instanceof Long l ? (Object) l.doubleValue() : v;
+                    return ExprCompiler.widen(v, type);
                 }
             }
             return null;

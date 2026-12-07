@@ -180,11 +180,91 @@ class ExpressionEvalTest {
     }
 
     @Test
-    void featuresForLaterDays() {
-        assertEquals("IN is not supported yet", fails("1 IN (1, 2)").getMessage());
-        assertEquals("BETWEEN is not supported yet", fails("1 BETWEEN 0 AND 2").getMessage());
-        assertEquals("LIKE is not supported yet", fails("'a' LIKE 'a'").getMessage());
-        assertEquals("CASE is not supported yet", fails("CASE WHEN TRUE THEN 1 END").getMessage());
+    void inList() {
+        assertEquals(true, eval("2 IN (1, 2)"));
+        assertEquals(false, eval("3 IN (1, 2)"));
+        assertEquals(true, eval("1 IN (1, NULL)"));
+        assertNull(eval("3 IN (1, NULL)"), "no match but a NULL in the list is unknown");
+        assertNull(eval("NULL IN (1, 2)"));
+        assertEquals(true, eval("3 NOT IN (1, 2)"));
+        assertNull(eval("3 NOT IN (1, NULL)"), "the classic NOT IN trap");
+        assertEquals(false, eval("1 NOT IN (1, NULL)"));
+        assertEquals(true, eval("1 IN (1.0)"));
+        assertEquals(true, eval("'b' IN ('a', 'b')"));
+        assertEquals("Cannot compare INT with TEXT using IN", fails("1 IN ('a')").getMessage());
+    }
+
+    @Test
+    void between() {
+        assertEquals(true, eval("5 BETWEEN 1 AND 10"));
+        assertEquals(true, eval("5 BETWEEN 5 AND 5"), "bounds are inclusive");
+        assertEquals(false, eval("5 BETWEEN 10 AND 1"), "reversed bounds match nothing");
+        assertEquals(true, eval("5 NOT BETWEEN 1 AND 3"));
+        assertEquals(true, eval("'b' BETWEEN 'a' AND 'c'"));
+        assertNull(eval("NULL BETWEEN 1 AND 2"));
+        assertEquals(false, eval("5 BETWEEN NULL AND 3"), "5 <= 3 is false, so the AND is false");
+        assertNull(eval("5 BETWEEN NULL AND 10"));
+        assertEquals("Cannot compare INT with TEXT using >=", fails("1 BETWEEN 'a' AND 'b'").getMessage());
+    }
+
+    @Test
+    void like() {
+        assertEquals(true, eval("'hello' LIKE 'h%o'"));
+        assertEquals(true, eval("'hello' LIKE 'h_llo'"));
+        assertEquals(false, eval("'hello' LIKE 'h_lo'"));
+        assertEquals(false, eval("'hello' LIKE 'H%'"), "case-sensitive");
+        assertEquals(true, eval("'' LIKE '%'"));
+        assertEquals(false, eval("'abc' LIKE ''"));
+        assertEquals(true, eval("'a.c' LIKE 'a.c'"));
+        assertEquals(false, eval("'abc' LIKE 'a.c'"), "dot is not a wildcard");
+        assertEquals(true, eval("'a(b)*c' LIKE 'a(b)*%'"), "regex characters are literal");
+        assertEquals(true, eval("'aXbXc' LIKE '%X%X%'"));
+        assertEquals(false, eval("'aXbc' LIKE '%X%X%'"));
+        assertEquals(true, eval("'मुंबई' LIKE '_____'"), "_ is one character, counted in code points");
+        assertEquals(true, eval("'a' NOT LIKE 'b'"));
+        assertNull(eval("NULL LIKE 'a'"));
+        assertNull(eval("'a' LIKE NULL"));
+        assertEquals("LIKE needs TEXT but got INT", fails("1 LIKE 'a'").getMessage());
+    }
+
+    @Test
+    void likeWorstCaseIsFast() {
+        String text = "a".repeat(20_000);
+        String pattern = "%a".repeat(200) + "b";
+        long start = System.nanoTime();
+        assertEquals(false, eval("'" + text + "' LIKE '" + pattern + "'"));
+        assertTrue(System.nanoTime() - start < 5_000_000_000L, "no exponential backtracking");
+    }
+
+    @Test
+    void searchedCase() {
+        assertEquals("b", eval("CASE WHEN 1 > 2 THEN 'a' ELSE 'b' END"));
+        assertEquals("first", eval("CASE WHEN TRUE THEN 'first' WHEN TRUE THEN 'second' END"));
+        assertNull(eval("CASE WHEN FALSE THEN 'a' END"), "no ELSE means NULL");
+        assertEquals("else", eval("CASE WHEN NULL THEN 'a' ELSE 'else' END"), "NULL condition is not true");
+    }
+
+    @Test
+    void simpleCase() {
+        assertEquals("two", eval("CASE 2 WHEN 1 THEN 'one' WHEN 2 THEN 'two' END"));
+        assertEquals("two", eval("CASE 2.0 WHEN 1 THEN 'one' WHEN 2 THEN 'two' END"));
+        assertEquals(0L, eval("CASE NULL WHEN NULL THEN 1 ELSE 0 END"), "NULL never matches");
+    }
+
+    @Test
+    void caseTypes() {
+        assertEquals(1.0, eval("CASE WHEN TRUE THEN 1 ELSE 2.5 END"), "INT and DOUBLE results give DOUBLE");
+        assertEquals(1L, eval("CASE WHEN TRUE THEN 1 ELSE NULL END"));
+        assertEquals("CASE results must have the same type, got INT and TEXT",
+                fails("CASE WHEN TRUE THEN 1 ELSE 'x' END").getMessage());
+        assertEquals("WHEN needs BOOL but got INT", fails("CASE WHEN 1 THEN 1 END").getMessage());
+        assertEquals("Cannot compare INT with TEXT using CASE", fails("CASE 1 WHEN 'a' THEN 1 END").getMessage());
+    }
+
+    @Test
+    void caseOnlyEvaluatesTheChosenBranch() {
+        assertEquals(1L, eval("CASE WHEN TRUE THEN 1 ELSE 1 / 0 END"));
+        assertEquals(1L, eval("CASE WHEN 1 = 1 THEN 1 WHEN 1 / 0 = 1 THEN 2 END"));
     }
 
     @Test

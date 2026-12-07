@@ -7,6 +7,8 @@ import com.minisql.error.QueryException;
 import com.minisql.types.DataType;
 import com.minisql.types.Values;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -41,10 +43,10 @@ public final class ExprCompiler {
                 yield new CompiledExpr(row -> (operand.evaluate(row) == null) != negated, DataType.BOOL);
             }
             case Expr.FunctionCall f -> Functions.compile(f, scope);
-            case Expr.InList in -> throw notYet("IN");
-            case Expr.Between b -> throw notYet("BETWEEN");
-            case Expr.Like l -> throw notYet("LIKE");
-            case Expr.Case c -> throw notYet("CASE");
+            case Expr.InList in -> inList(in, scope);
+            case Expr.Between b -> between(b, scope);
+            case Expr.Like l -> like(l, scope);
+            case Expr.Case c -> caseExpr(c, scope);
         };
     }
 
@@ -149,11 +151,7 @@ public final class ExprCompiler {
     }
 
     private static CompiledExpr comparison(BinaryOp op, CompiledExpr left, CompiledExpr right) {
-        DataType lt = left.type();
-        DataType rt = right.type();
-        if (lt != null && rt != null && lt != rt && !(lt.isNumeric() && rt.isNumeric())) {
-            throw new QueryException("Cannot compare " + lt + " with " + rt + " using " + op.symbol());
-        }
+        checkComparable(left.type(), right.type(), op.symbol());
         return new CompiledExpr(row -> {
             Object l = left.evaluate(row);
             if (l == null) {
@@ -174,6 +172,135 @@ public final class ExprCompiler {
                 default -> throw new IllegalStateException(op.name());
             };
         }, DataType.BOOL);
+    }
+
+    static void checkComparable(DataType lt, DataType rt, String what) {
+        if (lt != null && rt != null && lt != rt && !(lt.isNumeric() && rt.isNumeric())) {
+            throw new QueryException("Cannot compare " + lt + " with " + rt + " using " + what);
+        }
+    }
+
+    // ------------------------------------------------------------------ IN, BETWEEN, LIKE
+
+    /**
+     * SQL rules: NULL IN (...) is NULL; a match is TRUE; no match is FALSE unless the list holds
+     * a NULL, in which case the answer is unknown (NULL). NOT IN negates, keeping NULL as NULL,
+     * so {@code 3 NOT IN (1, NULL)} is NULL and filters the row out.
+     */
+    private static CompiledExpr inList(Expr.InList in, Scope scope) {
+        CompiledExpr operand = compile(in.operand(), scope);
+        List<CompiledExpr> values = new ArrayList<>();
+        for (Expr v : in.values()) {
+            CompiledExpr c = compile(v, scope);
+            checkComparable(operand.type(), c.type(), "IN");
+            values.add(c);
+        }
+        boolean negated = in.negated();
+        return new CompiledExpr(row -> {
+            Object x = operand.evaluate(row);
+            if (x == null) {
+                return null;
+            }
+            boolean sawNull = false;
+            for (CompiledExpr c : values) {
+                Object v = c.evaluate(row);
+                if (v == null) {
+                    sawNull = true;
+                } else if (Values.equal(x, v)) {
+                    return !negated;
+                }
+            }
+            return sawNull ? null : negated;
+        }, DataType.BOOL);
+    }
+
+    /** {@code x BETWEEN a AND b} is {@code x >= a AND x <= b}, with the same NULL rules. */
+    private static CompiledExpr between(Expr.Between b, Scope scope) {
+        Expr range = new Expr.Binary(BinaryOp.AND,
+                new Expr.Binary(BinaryOp.GT_EQ, b.operand(), b.low()),
+                new Expr.Binary(BinaryOp.LT_EQ, b.operand(), b.high()));
+        return compile(b.negated() ? new Expr.Unary(UnaryOp.NOT, range) : range, scope);
+    }
+
+    private static CompiledExpr like(Expr.Like l, Scope scope) {
+        CompiledExpr operand = compile(l.operand(), scope);
+        CompiledExpr pattern = compile(l.pattern(), scope);
+        requireType(operand.type(), DataType.TEXT, "LIKE");
+        requireType(pattern.type(), DataType.TEXT, "LIKE pattern");
+        boolean negated = l.negated();
+        return new CompiledExpr(row -> {
+            Object s = operand.evaluate(row);
+            if (s == null) {
+                return null;
+            }
+            Object p = pattern.evaluate(row);
+            return p == null ? null : Like.matches((String) s, (String) p) != negated;
+        }, DataType.BOOL);
+    }
+
+    // ------------------------------------------------------------------ CASE
+
+    /** Branches are evaluated lazily: only the chosen result is computed. */
+    private static CompiledExpr caseExpr(Expr.Case c, Scope scope) {
+        CompiledExpr operand = c.operand() == null ? null : compile(c.operand(), scope);
+        List<CompiledExpr> conditions = new ArrayList<>();
+        List<CompiledExpr> results = new ArrayList<>();
+        for (Expr.When w : c.whens()) {
+            CompiledExpr cond = compile(w.condition(), scope);
+            if (operand == null) {
+                requireType(cond.type(), DataType.BOOL, "WHEN");
+            } else {
+                checkComparable(operand.type(), cond.type(), "CASE");
+            }
+            conditions.add(cond);
+            results.add(compile(w.result(), scope));
+        }
+        CompiledExpr elseResult = c.elseResult() == null ? null : compile(c.elseResult(), scope);
+        List<CompiledExpr> all = new ArrayList<>(results);
+        if (elseResult != null) {
+            all.add(elseResult);
+        }
+        DataType type = unify("CASE results", all);
+        return new CompiledExpr(row -> {
+            Object x = operand == null ? null : operand.evaluate(row);
+            for (int i = 0; i < conditions.size(); i++) {
+                Object v = conditions.get(i).evaluate(row);
+                boolean hit = operand == null
+                        ? Boolean.TRUE.equals(v)
+                        : x != null && v != null && Values.equal(x, v);
+                if (hit) {
+                    return widen(results.get(i).evaluate(row), type);
+                }
+            }
+            return elseResult == null ? null : widen(elseResult.evaluate(row), type);
+        }, type);
+    }
+
+    /**
+     * Common type of several expressions that can each be the result (CASE branches, COALESCE
+     * arguments). NULL-typed ones are ignored; INT and DOUBLE together give DOUBLE.
+     */
+    static DataType unify(String what, List<CompiledExpr> exprs) {
+        DataType type = null;
+        for (CompiledExpr e : exprs) {
+            DataType t = e.type();
+            if (t == null || t == type) {
+                continue;
+            }
+            if (type == null) {
+                type = t;
+            } else if (type.isNumeric() && t.isNumeric()) {
+                type = DataType.DOUBLE;
+            } else {
+                throw new QueryException(what + " must have the same type, got " + type + " and " + t);
+            }
+        }
+        return type;
+    }
+
+    /** Converts an INT value to DOUBLE when the unified type is DOUBLE. */
+    static Object widen(Object value, DataType type) {
+        return type == DataType.DOUBLE && value instanceof Long l ? (Object) l.doubleValue() : value;
     }
 
     private static CompiledExpr arithmetic(BinaryOp op, CompiledExpr left, CompiledExpr right) {

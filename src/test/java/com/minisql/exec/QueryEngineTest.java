@@ -125,11 +125,9 @@ class QueryEngineTest {
     }
 
     @Test
-    void unsupportedClausesSayso() {
+    void unsupportedClausesSaySo() {
         assertEquals("JOIN is not supported yet", assertThrows(QueryException.class,
                 () -> engine.execute("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id")).getMessage());
-        assertEquals("ORDER BY is not supported yet", assertThrows(QueryException.class,
-                () -> engine.execute("SELECT name FROM customers ORDER BY name")).getMessage());
         assertEquals("GROUP BY is not supported yet", assertThrows(QueryException.class,
                 () -> engine.execute("SELECT city FROM customers GROUP BY city")).getMessage());
     }

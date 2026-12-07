@@ -19,7 +19,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 2: Parser and AST.** Recursive-descent parser for full `SELECT` statements (joins, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`/`OFFSET`), expression precedence, `CASE`, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, and an AST that prints itself back to SQL.
 - [x] **Day 3: Types and CSV tables.** RFC 4180 CSV reader, per-column type inference (`INT`, `DOUBLE`, `BOOL`, `TEXT`), optional typed headers, and a catalog that maps a folder of CSV files to tables.
 - [x] **Day 4: Executor.** Expression compiler with up-front type checking and SQL three-valued `NULL` logic, Volcano-style operators (scan, filter, project), scalar functions, and a `QueryEngine` that runs `SELECT ... FROM ... WHERE` over CSV tables.
-- [ ] Day 5: `ORDER BY`, `LIMIT`, `DISTINCT`, `LIKE`, `IN`, `CASE`
+- [x] **Day 5: Sorting and richer filters.** `ORDER BY` (stable, multi-key, by name, alias, position or expression), `LIMIT`/`OFFSET`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN` and `CASE`.
 - [ ] Day 6: `GROUP BY` and aggregates
 - [ ] Day 7: Joins (nested-loop and hash)
 - [ ] Day 8: Planner and `EXPLAIN`
@@ -145,7 +145,7 @@ System.out.print(engine.execute(
 
 How a query runs:
 
-1. **Plan.** The engine builds a chain of operators: `Project(select list) ← Filter(WHERE) ← TableScan(table)`.
+1. **Plan.** The engine builds a chain of operators: `TableScan → Filter (WHERE) → Project (select list) → Distinct → Sort (ORDER BY) → Limit`.
 2. **Compile expressions.** Each expression is compiled once against the columns of its input. Column names become row positions and types are checked, so `SELECT name + 1 FROM customers` fails before any row is read, even if no row would match.
 3. **Pull rows.** Operators follow the Volcano model: each `next()` call asks the child for one row, so rows stream through the plan without intermediate copies.
 
@@ -154,6 +154,23 @@ How a query runs:
 - Arithmetic, comparisons and `||` with `NULL` give `NULL`. `NULL = NULL` is `NULL`, not `TRUE`; use `IS NULL`.
 - `AND`, `OR` and `NOT` use three-valued logic: `FALSE AND NULL` is `FALSE`, `TRUE OR NULL` is `TRUE`, `TRUE AND NULL` is `NULL`.
 - `WHERE` keeps a row only when the condition is `TRUE`. A customer with no age appears in neither `age > 30` nor `NOT age > 30`.
+
+### Sorting, limits and filters
+
+```sql
+SELECT DISTINCT city, premium
+FROM customers
+WHERE city LIKE '%e%' AND premium IS NOT NULL
+ORDER BY city DESC, premium
+LIMIT 3
+```
+
+- `ORDER BY` is a stable sort with any number of keys. A key can be an output alias, a position (`ORDER BY 2`), a select-list expression, or a column that is not selected at all; that column is carried as a hidden column and dropped after sorting. `NULL`s sort last in both directions.
+- `LIMIT` and `OFFSET` take constant integers. The `Limit` operator stops pulling rows as soon as it has enough, so `LIMIT 1` over a large table reads only what it needs.
+- `DISTINCT` keeps the first copy of each row and treats two `NULL`s as equal. With `DISTINCT`, `ORDER BY` keys must be in the select list, as in standard SQL.
+- `x IN (...)` follows SQL's `NULL` rules: `3 NOT IN (1, NULL)` is `NULL`, not `TRUE`, so such a filter returns no rows.
+- `LIKE` supports `%` and `_`, is case-sensitive, and uses a linear-time matcher with no regular expressions, so a pattern like `%a%a%a...b` can't cause catastrophic backtracking.
+- `CASE` (searched and simple forms) only evaluates the branch it picks, so `CASE WHEN x = 0 THEN 0 ELSE 1 / x END` never divides by zero.
 
 Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE`.
 
@@ -175,6 +192,6 @@ src/main/java/com/minisql/
   types/    DataType, Values (comparison, parsing, display)
   csv/      CsvReader (streaming RFC 4180)
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
-  exec/     QueryEngine, ExprCompiler, Functions, operators (TableScan, Filter, Project, SingleRow)
+  exec/     QueryEngine, ExprCompiler, Functions, Like, operators (TableScan, Filter, Project, Distinct, Sort, Limit, SingleRow)
   error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```
