@@ -6,12 +6,9 @@ import com.minisql.types.DataType;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /** Built-in scalar functions. All of them return NULL when a required argument is NULL. */
 final class Functions {
-
-    private static final Set<String> AGGREGATES = Set.of("count", "sum", "avg", "min", "max");
 
     private Functions() {
     }
@@ -19,8 +16,8 @@ final class Functions {
     static CompiledExpr compile(Expr.FunctionCall call, Scope scope) {
         String name = call.name();
         String shown = ExprCompiler.upper(name);
-        if (AGGREGATES.contains(name)) {
-            throw new QueryException("Aggregate function " + shown + " is not supported yet");
+        if (ExprWalker.AGGREGATES.contains(name)) {
+            throw new QueryException("Aggregate function " + shown + " is not allowed here");
         }
         if (call.distinct()) {
             throw new QueryException("DISTINCT is only allowed in aggregate functions, not " + shown);

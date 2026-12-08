@@ -20,7 +20,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 3: Types and CSV tables.** RFC 4180 CSV reader, per-column type inference (`INT`, `DOUBLE`, `BOOL`, `TEXT`), optional typed headers, and a catalog that maps a folder of CSV files to tables.
 - [x] **Day 4: Executor.** Expression compiler with up-front type checking and SQL three-valued `NULL` logic, Volcano-style operators (scan, filter, project), scalar functions, and a `QueryEngine` that runs `SELECT ... FROM ... WHERE` over CSV tables.
 - [x] **Day 5: Sorting and richer filters.** `ORDER BY` (stable, multi-key, by name, alias, position or expression), `LIMIT`/`OFFSET`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN` and `CASE`.
-- [ ] Day 6: `GROUP BY` and aggregates
+- [x] **Day 6: `GROUP BY` and aggregates.** Hash aggregation with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (including `DISTINCT`), `HAVING`, grouping by expressions or positions, and clear errors for ungrouped columns.
 - [ ] Day 7: Joins (nested-loop and hash)
 - [ ] Day 8: Planner and `EXPLAIN`
 - [ ] Day 9: Optimizer (predicate pushdown, constant folding, projection pruning)
@@ -145,7 +145,7 @@ System.out.print(engine.execute(
 
 How a query runs:
 
-1. **Plan.** The engine builds a chain of operators: `TableScan → Filter (WHERE) → Project (select list) → Distinct → Sort (ORDER BY) → Limit`.
+1. **Plan.** The engine builds a chain of operators: `TableScan → Filter (WHERE) → HashAggregate (GROUP BY) → Filter (HAVING) → Project (select list) → Distinct → Sort (ORDER BY) → Limit`.
 2. **Compile expressions.** Each expression is compiled once against the columns of its input. Column names become row positions and types are checked, so `SELECT name + 1 FROM customers` fails before any row is read, even if no row would match.
 3. **Pull rows.** Operators follow the Volcano model: each `next()` call asks the child for one row, so rows stream through the plan without intermediate copies.
 
@@ -172,6 +172,32 @@ LIMIT 3
 - `LIKE` supports `%` and `_`, is case-sensitive, and uses a linear-time matcher with no regular expressions, so a pattern like `%a%a%a...b` can't cause catastrophic backtracking.
 - `CASE` (searched and simple forms) only evaluates the branch it picks, so `CASE WHEN x = 0 THEN 0 ELSE 1 / x END` never divides by zero.
 
+### Grouping and aggregates
+
+```sql
+SELECT city, COUNT(*) AS customers, MAX(age) AS oldest
+FROM customers
+GROUP BY city
+HAVING COUNT(*) >= 2
+ORDER BY city
+```
+
+```
++--------+-----------+--------+
+| city   | customers | oldest |
++--------+-----------+--------+
+| Mumbai |         2 |     37 |
+| Pune   |         2 |     34 |
++--------+-----------+--------+
+2 rows
+```
+
+- A `HashAggregate` operator groups rows in a hash table and keeps one accumulator per aggregate per group. Groups come out in the order their first row was seen.
+- Expressions above the aggregation (select list, `HAVING`, `ORDER BY`) are rewritten so that every group key and aggregate call becomes a column of the aggregate's output. A column left over is reported: `Column 'name' must appear in GROUP BY or be used in an aggregate function`.
+- `COUNT(x)`, `SUM`, `AVG`, `MIN` and `MAX` skip `NULL`s; `NULL` keys form one group. With no `GROUP BY`, an empty table still gives one row (`COUNT(*)` is 0, `SUM` is `NULL`).
+- `SUM` of integers raises an error on overflow, and `SUM`/`AVG` of doubles use Kahan summation so adding 0.1 ten thousand times gives 1000.0.
+- `GROUP BY` takes expressions (`GROUP BY CASE WHEN ... END`) or select-list positions (`GROUP BY 1`). Aggregates in `WHERE`, `GROUP BY` or inside another aggregate are rejected with a clear message.
+
 Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE`.
 
 ## Build and test
@@ -192,6 +218,6 @@ src/main/java/com/minisql/
   types/    DataType, Values (comparison, parsing, display)
   csv/      CsvReader (streaming RFC 4180)
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
-  exec/     QueryEngine, ExprCompiler, Functions, Like, operators (TableScan, Filter, Project, Distinct, Sort, Limit, SingleRow)
+  exec/     QueryEngine, ExprCompiler, Functions, Like, AggregatePlan, Aggregates, operators (TableScan, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow)
   error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```

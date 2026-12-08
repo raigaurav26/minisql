@@ -14,6 +14,7 @@ import com.minisql.types.Values;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * Runs SQL against a {@link Catalog}.
@@ -25,7 +26,9 @@ import java.util.List;
  *       [Sort(ORDER BY)]
  *         [Distinct]
  *           Project(select list + hidden sort columns)
- *             [Filter(WHERE)]
+ *             [Filter(HAVING)]
+ *               [HashAggregate(GROUP BY keys, aggregates)]
+ *                 [Filter(WHERE)]
  *               TableScan(table)
  * </pre>
  */
@@ -44,13 +47,31 @@ public final class QueryEngine {
 
     /** Builds the operator tree for a SELECT without running it. */
     public Operator plan(Select select) {
-        rejectUnsupported(select);
         Operator root = select.from() == null ? new SingleRow() : scan(select.from());
 
         if (select.where() != null) {
+            if (ExprWalker.containsAggregate(select.where())) {
+                throw new QueryException("Aggregate functions are not allowed in WHERE; use HAVING");
+            }
             CompiledExpr predicate = ExprCompiler.compile(select.where(), root.scope());
             ExprCompiler.requireType(predicate.type(), DataType.BOOL, "WHERE");
             root = new Filter(root, predicate);
+        }
+
+        boolean aggregate = AggregatePlan.isAggregateQuery(select);
+        Function<Expr, CompiledExpr> compiler;
+        if (aggregate) {
+            AggregatePlan agg = AggregatePlan.build(select, root);
+            root = agg.operator();
+            compiler = agg::compile;
+            if (select.having() != null) {
+                CompiledExpr having = compiler.apply(select.having());
+                ExprCompiler.requireType(having.type(), DataType.BOOL, "HAVING");
+                root = new Filter(root, having);
+            }
+        } else {
+            Scope input = root.scope();
+            compiler = e -> ExprCompiler.compile(e, input);
         }
 
         // Select list. itemExprs keeps the AST behind each output column, for ORDER BY matching.
@@ -60,6 +81,9 @@ public final class QueryEngine {
         List<Expr> itemExprs = new ArrayList<>();
         for (SelectItem item : select.items()) {
             if (item.expr() instanceof Expr.Star star) {
+                if (aggregate) {
+                    throw new QueryException("SELECT * cannot be used with GROUP BY or aggregate functions");
+                }
                 for (int i : scope.expandStar(star)) {
                     BoundColumn c = scope.columns().get(i);
                     exprs.add(new CompiledExpr(row -> row[i], c.type()));
@@ -67,7 +91,7 @@ public final class QueryEngine {
                     itemExprs.add(new Expr.ColumnRef(c.table(), c.name()));
                 }
             } else {
-                CompiledExpr e = ExprCompiler.compile(item.expr(), scope);
+                CompiledExpr e = compiler.apply(item.expr());
                 exprs.add(e);
                 columns.add(new BoundColumn(null, outputName(item), e.type()));
                 itemExprs.add(item.expr());
@@ -85,7 +109,7 @@ public final class QueryEngine {
                     throw new QueryException("With SELECT DISTINCT, ORDER BY expressions must appear in the select list: "
                             + order.expr().toSql());
                 }
-                CompiledExpr e = ExprCompiler.compile(order.expr(), scope);
+                CompiledExpr e = compiler.apply(order.expr());
                 exprs.add(e);
                 columns.add(new BoundColumn(null, order.expr().toSql(), e.type()));
                 index = exprs.size() - 1;
@@ -171,12 +195,6 @@ public final class QueryEngine {
             return new TableScan(catalog.table(ref.name()), ref.visibleName());
         }
         throw new QueryException("JOIN is not supported yet");
-    }
-
-    private static void rejectUnsupported(Select s) {
-        if (!s.groupBy().isEmpty() || s.having() != null) {
-            throw ExprCompiler.notYet("GROUP BY");
-        }
     }
 
     /** The alias if given, the column name for a plain column, else the expression's SQL. */

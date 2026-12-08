@@ -176,7 +176,6 @@ class ExpressionEvalTest {
         assertEquals("COALESCE arguments must have the same type, got INT and TEXT",
                 fails("COALESCE(1, 'a')").getMessage());
         assertEquals("DISTINCT is only allowed in aggregate functions, not UPPER", fails("UPPER(DISTINCT 'a')").getMessage());
-        assertEquals("Aggregate function COUNT is not supported yet", fails("COUNT(*)").getMessage());
     }
 
     @Test
