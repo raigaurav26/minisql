@@ -21,7 +21,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 4: Executor.** Expression compiler with up-front type checking and SQL three-valued `NULL` logic, Volcano-style operators (scan, filter, project), scalar functions, and a `QueryEngine` that runs `SELECT ... FROM ... WHERE` over CSV tables.
 - [x] **Day 5: Sorting and richer filters.** `ORDER BY` (stable, multi-key, by name, alias, position or expression), `LIMIT`/`OFFSET`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN` and `CASE`.
 - [x] **Day 6: `GROUP BY` and aggregates.** Hash aggregation with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (including `DISTINCT`), `HAVING`, grouping by expressions or positions, and clear errors for ungrouped columns.
-- [ ] Day 7: Joins (nested-loop and hash)
+- [x] **Day 7: Joins.** `INNER`, `LEFT` and `CROSS` joins (and `FROM a, b`), with a hash join for equality conditions and a nested-loop join for everything else.
 - [ ] Day 8: Planner and `EXPLAIN`
 - [ ] Day 9: Optimizer (predicate pushdown, constant folding, projection pruning)
 - [ ] Day 10: Subqueries and `WITH`
@@ -145,7 +145,7 @@ System.out.print(engine.execute(
 
 How a query runs:
 
-1. **Plan.** The engine builds a chain of operators: `TableScan → Filter (WHERE) → HashAggregate (GROUP BY) → Filter (HAVING) → Project (select list) → Distinct → Sort (ORDER BY) → Limit`.
+1. **Plan.** The engine builds a chain of operators: `TableScan (+ HashJoin / NestedLoopJoin) → Filter (WHERE) → HashAggregate (GROUP BY) → Filter (HAVING) → Project (select list) → Distinct → Sort (ORDER BY) → Limit`.
 2. **Compile expressions.** Each expression is compiled once against the columns of its input. Column names become row positions and types are checked, so `SELECT name + 1 FROM customers` fails before any row is read, even if no row would match.
 3. **Pull rows.** Operators follow the Volcano model: each `next()` call asks the child for one row, so rows stream through the plan without intermediate copies.
 
@@ -198,6 +198,23 @@ ORDER BY city
 - `SUM` of integers raises an error on overflow, and `SUM`/`AVG` of doubles use Kahan summation so adding 0.1 ten thousand times gives 1000.0.
 - `GROUP BY` takes expressions (`GROUP BY CASE WHEN ... END`) or select-list positions (`GROUP BY 1`). Aggregates in `WHERE`, `GROUP BY` or inside another aggregate are rejected with a clear message.
 
+### Joins
+
+```sql
+SELECT c.city, SUM(o.amount) AS total, COUNT(*)
+FROM orders o
+JOIN customers c ON o.customer_id = c.id
+GROUP BY c.city
+ORDER BY total DESC
+```
+
+- The planner splits the `ON` condition at its top-level `AND`s. Each `left = right` part whose sides come from different tables and have the same type becomes a hash key. Anything else (`<`, `OR`, a filter on one table) is checked on each candidate pair as a residual condition.
+- **Hash join** (when there is at least one key): builds a hash table on the right input, then streams the left input and looks each row up, so the cost is O(left + right) instead of O(left x right). Rows with a `NULL` key never match, because `NULL = NULL` is not true.
+- **Nested-loop join** handles any other condition, and `CROSS JOIN`.
+- `LEFT JOIN` returns a left row with `NULL`s on the right when nothing matches, including when only the residual part of `ON` fails.
+- Joins are left-deep, so `a JOIN b ... JOIN c ...` joins `a` and `b` first. Self-joins work with aliases; using the same name twice, or an unqualified column that exists in both tables, is reported as an error.
+- A randomized test runs the same join through both algorithms on data with duplicates and `NULL`s and checks that they agree.
+
 Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE`.
 
 ## Build and test
@@ -218,6 +235,6 @@ src/main/java/com/minisql/
   types/    DataType, Values (comparison, parsing, display)
   csv/      CsvReader (streaming RFC 4180)
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
-  exec/     QueryEngine, ExprCompiler, Functions, Like, AggregatePlan, Aggregates, operators (TableScan, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow)
+  exec/     QueryEngine, ExprCompiler, Functions, Like, AggregatePlan, Aggregates, Joins, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow)
   error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```

@@ -26,6 +26,11 @@ public final class TableScan implements Operator {
     }
 
     @Override
+    public String describe() {
+        return "TableScan(" + table.name() + (columns.isEmpty() || columns.get(0).table().equals(table.name()) ? "" : " AS " + columns.get(0).table()) + ")";
+    }
+
+    @Override
     public void open() {
         rows = table.rows().iterator();
     }

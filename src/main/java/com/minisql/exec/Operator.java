@@ -22,6 +22,16 @@ public interface Operator extends AutoCloseable {
     @Override
     void close();
 
+    /** Inputs of this operator, for printing and inspecting plans. */
+    default List<Operator> children() {
+        return List.of();
+    }
+
+    /** One-line description of this operator, such as {@code Filter} or {@code HashJoin(INNER, 1 key)}. */
+    default String describe() {
+        return getClass().getSimpleName();
+    }
+
     default Scope scope() {
         return new Scope(columns());
     }

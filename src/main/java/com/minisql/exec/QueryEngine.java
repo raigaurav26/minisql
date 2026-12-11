@@ -191,10 +191,15 @@ public final class QueryEngine {
     }
 
     private Operator scan(FromItem from) {
-        if (from instanceof FromItem.TableRef ref) {
-            return new TableScan(catalog.table(ref.name()), ref.visibleName());
-        }
-        throw new QueryException("JOIN is not supported yet");
+        Joins.checkUniqueNames(from);
+        return source(from);
+    }
+
+    private Operator source(FromItem from) {
+        return switch (from) {
+            case FromItem.TableRef ref -> new TableScan(catalog.table(ref.name()), ref.visibleName());
+            case FromItem.Join join -> Joins.plan(source(join.left()), source(join.right()), join);
+        };
     }
 
     /** The alias if given, the column name for a plain column, else the expression's SQL. */

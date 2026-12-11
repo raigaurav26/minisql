@@ -125,12 +125,6 @@ class QueryEngineTest {
     }
 
     @Test
-    void unsupportedClausesSaySo() {
-        assertEquals("JOIN is not supported yet", assertThrows(QueryException.class,
-                () -> engine.execute("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id")).getMessage());
-    }
-
-    @Test
     void operatorsStreamOneRowAtATime() {
         Operator plan = engine.plan((Select) Parser.parse("SELECT name FROM customers WHERE premium"));
         assertInstanceOf(Project.class, plan);

@@ -19,6 +19,11 @@ public final class Project implements Operator {
     }
 
     @Override
+    public List<Operator> children() {
+        return List.of(child);
+    }
+
+    @Override
     public List<BoundColumn> columns() {
         return columns;
     }
