@@ -30,6 +30,8 @@ class RoundTripTest {
             "SELECT CASE WHEN x IS NULL THEN 'none' ELSE x || '!' END FROM t",
             "SELECT -a, NOT b, 'it''s', TRUE, NULL, 1.5e3 FROM t",
             "SELECT COUNT(DISTINCT city) FROM t WHERE name NOT LIKE 'A%' AND id NOT IN (1, 2)",
+            "EXPLAIN SELECT a FROM t WHERE b > 1",
+            "EXPLAIN ANALYZE SELECT COUNT(*) FROM t GROUP BY c",
     })
     void statementsRoundTrip(String sql) {
         Statement first = Parser.parse(sql);

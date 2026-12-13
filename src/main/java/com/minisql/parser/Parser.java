@@ -63,7 +63,10 @@ public final class Parser {
 
     /** Parses a statement that must be a SELECT. */
     public static Select parseSelect(String sql) {
-        return (Select) parse(sql);
+        if (parse(sql) instanceof Select select) {
+            return select;
+        }
+        throw new IllegalArgumentException("Not a SELECT statement: " + sql);
     }
 
     /** Parses a standalone expression such as {@code price * 2 > 100}. */
@@ -80,7 +83,18 @@ public final class Parser {
         if (check(SELECT)) {
             return select();
         }
-        throw errorAtCurrent("Expected a statement (only SELECT is supported so far)");
+        if (match(EXPLAIN)) {
+            boolean analyze = false;
+            if (check(IDENTIFIER) && peek().name().equals("analyze")) {
+                advance();
+                analyze = true;
+            }
+            if (!check(SELECT)) {
+                throw errorAtCurrent("Expected SELECT after EXPLAIN" + (analyze ? " ANALYZE" : ""));
+            }
+            return new com.minisql.ast.Explain(select(), analyze);
+        }
+        throw errorAtCurrent("Expected a statement (only SELECT and EXPLAIN are supported so far)");
     }
 
     private Select select() {

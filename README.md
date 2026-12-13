@@ -22,7 +22,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 5: Sorting and richer filters.** `ORDER BY` (stable, multi-key, by name, alias, position or expression), `LIMIT`/`OFFSET`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN` and `CASE`.
 - [x] **Day 6: `GROUP BY` and aggregates.** Hash aggregation with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (including `DISTINCT`), `HAVING`, grouping by expressions or positions, and clear errors for ungrouped columns.
 - [x] **Day 7: Joins.** `INNER`, `LEFT` and `CROSS` joins (and `FROM a, b`), with a hash join for equality conditions and a nested-loop join for everything else.
-- [ ] Day 8: Planner and `EXPLAIN`
+- [x] **Day 8: `EXPLAIN` and `EXPLAIN ANALYZE`.** Prints the operator tree with each operator's conditions, keys and columns; `ANALYZE` runs the query and adds row counts and timings per operator.
 - [ ] Day 9: Optimizer (predicate pushdown, constant folding, projection pruning)
 - [ ] Day 10: Subqueries and `WITH`
 - [ ] Day 11: `CREATE TABLE` and `INSERT`
@@ -155,6 +155,45 @@ How a query runs:
 - `AND`, `OR` and `NOT` use three-valued logic: `FALSE AND NULL` is `FALSE`, `TRUE OR NULL` is `TRUE`, `TRUE AND NULL` is `NULL`.
 - `WHERE` keeps a row only when the condition is `TRUE`. A customer with no age appears in neither `age > 30` nor `NOT age > 30`.
 
+### Seeing the plan: `EXPLAIN`
+
+`EXPLAIN` shows how the engine will run a query, without running it:
+
+```sql
+EXPLAIN SELECT c.city, SUM(o.amount) AS total
+FROM orders o JOIN customers c ON o.customer_id = c.id
+WHERE o.quantity >= 1
+GROUP BY c.city HAVING COUNT(*) > 1
+ORDER BY total DESC LIMIT 3
+```
+
+```
+Limit(3)
+└─ Sort(total DESC)
+   └─ Project(city, total)
+      └─ Filter(COUNT(*) > 1)
+         └─ HashAggregate(group by c.city; SUM(o.amount), COUNT(*))
+            └─ Filter(o.quantity >= 1)
+               └─ HashJoin(INNER, o.customer_id = c.id)
+                  ├─ TableScan(orders AS o)
+                  └─ TableScan(customers AS c)
+```
+
+`EXPLAIN ANALYZE` runs the query and adds how many rows each operator returned and the time spent in it (including its inputs):
+
+```
+Project(name)  [rows=2, time=0.119 ms]
+└─ Limit(2 OFFSET 1)  [rows=2, time=0.115 ms]
+   └─ Sort(pincode)  [rows=3, time=0.111 ms]
+      └─ Project(name, pincode)  [rows=5, time=0.033 ms]
+         └─ Filter(age > 30)  [rows=5, time=0.025 ms]
+            └─ TableScan(customers)  [rows=8, time=0.009 ms]
+```
+
+Here `Sort` returned only 3 of its 5 rows because `Limit` stopped asking once it had skipped 1 and returned 2. `ANALYZE` works by wrapping every operator in a counting decorator while the plan is built, so the operators themselves stay free of instrumentation code.
+
+The plan above also shows what Day 9's optimizer will fix: the `o.quantity >= 1` filter runs after the join, although it only needs the `orders` table and could run before it.
+
 ### Sorting, limits and filters
 
 ```sql
@@ -235,6 +274,6 @@ src/main/java/com/minisql/
   types/    DataType, Values (comparison, parsing, display)
   csv/      CsvReader (streaming RFC 4180)
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
-  exec/     QueryEngine, ExprCompiler, Functions, Like, AggregatePlan, Aggregates, Joins, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow)
+  exec/     QueryEngine, ExprCompiler, Functions, Like, AggregatePlan, Aggregates, Joins, PlanPrinter, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow)
   error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```

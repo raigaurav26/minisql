@@ -1,11 +1,11 @@
 package com.minisql.exec;
 
+import com.minisql.ast.Explain;
 import com.minisql.ast.Expr;
 import com.minisql.ast.FromItem;
 import com.minisql.ast.OrderItem;
 import com.minisql.ast.Select;
 import com.minisql.ast.SelectItem;
-import com.minisql.ast.Statement;
 import com.minisql.catalog.Catalog;
 import com.minisql.error.QueryException;
 import com.minisql.parser.Parser;
@@ -15,6 +15,7 @@ import com.minisql.types.Values;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Runs SQL against a {@link Catalog}.
@@ -41,13 +42,33 @@ public final class QueryEngine {
     }
 
     public QueryResult execute(String sql) {
-        Statement statement = Parser.parse(sql);
-        return run(plan((Select) statement));
+        return switch (Parser.parse(sql)) {
+            case Select select -> run(plan(select));
+            case Explain explain -> explain(explain);
+        };
     }
 
     /** Builds the operator tree for a SELECT without running it. */
     public Operator plan(Select select) {
-        Operator root = select.from() == null ? new SingleRow() : scan(select.from());
+        return plan(select, op -> op);
+    }
+
+    /**
+     * EXPLAIN prints the plan. EXPLAIN ANALYZE builds the plan with every operator wrapped in an
+     * {@link Analyzed} counter, runs it to the end, and prints the counts next to each operator.
+     */
+    private QueryResult explain(Explain explain) {
+        Operator root = explain.analyze() ? plan(explain.query(), Analyzed::new) : plan(explain.query());
+        if (explain.analyze()) {
+            run(root);
+        }
+        List<Object[]> rows = PlanPrinter.lines(root).stream().map(line -> new Object[]{line}).toList();
+        return new QueryResult(List.of("plan"), List.of(DataType.TEXT), rows);
+    }
+
+    /** {@code track} wraps each operator as it is created; EXPLAIN ANALYZE uses it to count rows. */
+    private Operator plan(Select select, UnaryOperator<Operator> track) {
+        Operator root = select.from() == null ? track.apply(new SingleRow()) : scan(select.from(), track);
 
         if (select.where() != null) {
             if (ExprWalker.containsAggregate(select.where())) {
@@ -55,19 +76,19 @@ public final class QueryEngine {
             }
             CompiledExpr predicate = ExprCompiler.compile(select.where(), root.scope());
             ExprCompiler.requireType(predicate.type(), DataType.BOOL, "WHERE");
-            root = new Filter(root, predicate);
+            root = track.apply(new Filter(root, predicate));
         }
 
         boolean aggregate = AggregatePlan.isAggregateQuery(select);
         Function<Expr, CompiledExpr> compiler;
         if (aggregate) {
             AggregatePlan agg = AggregatePlan.build(select, root);
-            root = agg.operator();
+            root = track.apply(agg.operator());
             compiler = agg::compile;
             if (select.having() != null) {
                 CompiledExpr having = compiler.apply(select.having());
                 ExprCompiler.requireType(having.type(), DataType.BOOL, "HAVING");
-                root = new Filter(root, having);
+                root = track.apply(new Filter(root, having));
             }
         } else {
             Scope input = root.scope();
@@ -117,17 +138,17 @@ public final class QueryEngine {
             keys.add(new Sort.Key(index, order.descending()));
         }
 
-        root = new Project(root, exprs, columns);
+        root = track.apply(new Project(root, exprs, columns));
         if (select.distinct()) {
-            root = new Distinct(root);
+            root = track.apply(new Distinct(root));
         }
         if (!keys.isEmpty()) {
-            root = new Sort(root, keys);
+            root = track.apply(new Sort(root, keys));
         }
         if (select.limit() != null || select.offset() != null) {
             long limit = select.limit() == null ? Limit.NONE : constantCount(select.limit(), "LIMIT");
             long offset = select.offset() == null ? 0 : constantCount(select.offset(), "OFFSET");
-            root = new Limit(root, limit, offset);
+            root = track.apply(new Limit(root, limit, offset));
         }
         if (exprs.size() > visible) {
             List<CompiledExpr> keep = new ArrayList<>();
@@ -135,7 +156,7 @@ public final class QueryEngine {
                 int pos = i;
                 keep.add(new CompiledExpr(row -> row[pos], columns.get(i).type()));
             }
-            root = new Project(root, keep, columns.subList(0, visible));
+            root = track.apply(new Project(root, keep, columns.subList(0, visible)));
         }
         return root;
     }
@@ -190,16 +211,16 @@ public final class QueryEngine {
         return n;
     }
 
-    private Operator scan(FromItem from) {
+    private Operator scan(FromItem from, UnaryOperator<Operator> track) {
         Joins.checkUniqueNames(from);
-        return source(from);
+        return source(from, track);
     }
 
-    private Operator source(FromItem from) {
-        return switch (from) {
+    private Operator source(FromItem from, UnaryOperator<Operator> track) {
+        return track.apply(switch (from) {
             case FromItem.TableRef ref -> new TableScan(catalog.table(ref.name()), ref.visibleName());
-            case FromItem.Join join -> Joins.plan(source(join.left()), source(join.right()), join);
-        };
+            case FromItem.Join join -> Joins.plan(source(join.left(), track), source(join.right(), track), join);
+        });
     }
 
     /** The alias if given, the column name for a plain column, else the expression's SQL. */

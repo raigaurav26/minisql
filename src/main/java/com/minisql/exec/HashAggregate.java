@@ -18,9 +18,12 @@ public final class HashAggregate implements Operator {
     private final List<CompiledExpr> keys;
     private final List<Aggregates.Spec> aggregates;
     private final List<BoundColumn> columns;
+    private final List<String> aggregateLabels;
     private Iterator<Object[]> output;
 
-    HashAggregate(Operator child, List<CompiledExpr> keys, List<Aggregates.Spec> aggregates, List<BoundColumn> columns) {
+    HashAggregate(Operator child, List<CompiledExpr> keys, List<Aggregates.Spec> aggregates, List<BoundColumn> columns,
+                  List<String> aggregateLabels) {
+        this.aggregateLabels = List.copyOf(aggregateLabels);
         this.child = child;
         this.keys = List.copyOf(keys);
         this.aggregates = List.copyOf(aggregates);
@@ -35,6 +38,13 @@ public final class HashAggregate implements Operator {
     @Override
     public List<BoundColumn> columns() {
         return columns;
+    }
+
+    @Override
+    public String describe() {
+        String k = keys.stream().map(CompiledExpr::label).collect(java.util.stream.Collectors.joining(", "));
+        return "HashAggregate(" + (keys.isEmpty() ? "" : "group by " + k + (aggregateLabels.isEmpty() ? "" : "; "))
+                + String.join(", ", aggregateLabels) + ")";
     }
 
     @Override

@@ -63,8 +63,14 @@ public final class HashJoin implements Operator {
 
     @Override
     public String describe() {
-        return "HashJoin(" + type + ", " + leftKeys.size() + (leftKeys.size() == 1 ? " key" : " keys")
-                + (residual == null ? "" : ", with residual") + ")";
+        StringBuilder sb = new StringBuilder("HashJoin(").append(type).append(", ");
+        for (int i = 0; i < leftKeys.size(); i++) {
+            sb.append(i == 0 ? "" : " AND ").append(leftKeys.get(i).label()).append(" = ").append(rightKeys.get(i).label());
+        }
+        if (residual != null) {
+            sb.append(", residual: ").append(residual.label());
+        }
+        return sb.append(')').toString();
     }
 
     @Override

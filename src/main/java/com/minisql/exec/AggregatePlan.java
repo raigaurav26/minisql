@@ -62,7 +62,8 @@ final class AggregatePlan {
             specs.add(spec);
             columns.add(new BoundColumn(null, AGG + i, spec.type()));
         }
-        this.operator = new HashAggregate(child, compiledKeys, specs, columns);
+        this.operator = new HashAggregate(child, compiledKeys, specs, columns,
+                calls.stream().map(Expr::toSql).toList());
     }
 
     static AggregatePlan build(Select select, Operator child) {
@@ -81,7 +82,8 @@ final class AggregatePlan {
 
     /** Compiles an expression that is evaluated once per group. */
     CompiledExpr compile(Expr expr) {
-        return ExprCompiler.compile(ExprWalker.rewrite(expr, this::replace), operator.scope());
+        return ExprCompiler.compile(ExprWalker.rewrite(expr, this::replace), operator.scope())
+                .withSql(ExprCompiler.display(expr));
     }
 
     private Expr replace(Expr e) {

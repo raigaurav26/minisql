@@ -37,6 +37,11 @@ public final class Limit implements Operator {
     }
 
     @Override
+    public String describe() {
+        return "Limit(" + (limit == NONE ? "" : String.valueOf(limit)) + (offset == 0 ? "" : (limit == NONE ? "" : " ") + "OFFSET " + offset) + ")";
+    }
+
+    @Override
     public void open() {
         child.open();
         returned = 0;

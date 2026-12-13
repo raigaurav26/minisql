@@ -22,6 +22,7 @@ public final class Sort implements Operator {
 
     private final Operator child;
     private final Comparator<Object[]> comparator;
+    private final List<Key> keys;
     private Iterator<Object[]> sorted;
 
     public Sort(Operator child, List<Key> keys) {
@@ -29,7 +30,8 @@ public final class Sort implements Operator {
             throw new IllegalArgumentException("Sort needs at least one key");
         }
         this.child = child;
-        this.comparator = comparator(List.copyOf(keys));
+        this.keys = List.copyOf(keys);
+        this.comparator = comparator(this.keys);
     }
 
     private static Comparator<Object[]> comparator(List<Key> keys) {
@@ -62,6 +64,13 @@ public final class Sort implements Operator {
     @Override
     public List<BoundColumn> columns() {
         return child.columns();
+    }
+
+    @Override
+    public String describe() {
+        List<BoundColumn> cols = child.columns();
+        return "Sort(" + keys.stream().map(k -> cols.get(k.column()).name() + (k.descending() ? " DESC" : ""))
+                .collect(java.util.stream.Collectors.joining(", ")) + ")";
     }
 
     @Override

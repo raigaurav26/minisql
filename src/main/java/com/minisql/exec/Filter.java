@@ -24,6 +24,11 @@ public final class Filter implements Operator {
     }
 
     @Override
+    public String describe() {
+        return "Filter(" + predicate.label() + ")";
+    }
+
+    @Override
     public void open() {
         child.open();
     }

@@ -147,19 +147,19 @@ class JoinTest {
     @Test
     void planUsesHashJoinForEqualityAndNestedLoopOtherwise() {
         assertTrue(planOf("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id")
-                .contains("HashJoin(INNER, 1 key)"));
+                .contains("HashJoin(INNER, o.customer_id = c.id)"));
         assertTrue(planOf("SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id")
-                .contains("HashJoin(INNER, 1 key)"), "either order of the two sides");
+                .contains("HashJoin(INNER, o.customer_id = c.id)"), "either order of the two sides");
         assertTrue(planOf("SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.id AND c.premium")
-                .contains("HashJoin(LEFT, 1 key, with residual)"));
+                .contains("HashJoin(LEFT, o.customer_id = c.id, residual: c.premium)"));
         assertTrue(planOf("SELECT * FROM customers a JOIN customers b ON a.city = b.city AND a.age = b.age")
-                .contains("HashJoin(INNER, 2 keys)"));
+                .contains("HashJoin(INNER, a.city = b.city AND a.age = b.age)"));
         assertTrue(planOf("SELECT * FROM orders o JOIN customers c ON o.amount > c.age")
-                .contains("NestedLoopJoin(INNER)"));
+                .contains("NestedLoopJoin(INNER, o.amount > c.age)"));
         assertTrue(planOf("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.id OR FALSE")
-                .contains("NestedLoopJoin(INNER)"), "OR is not split into keys");
+                .contains("NestedLoopJoin(INNER, (o.customer_id = c.id) OR FALSE)"), "OR is not split into keys");
         assertTrue(planOf("SELECT * FROM orders, customers").contains("NestedLoopJoin(CROSS)"));
-        assertEquals(List.of("Project", "HashJoin(INNER, 1 key)", "TableScan(orders AS o)", "TableScan(customers AS c)"),
+        assertEquals(List.of("Project(id)", "HashJoin(INNER, o.customer_id = c.id)", "TableScan(orders AS o)", "TableScan(customers AS c)"),
                 planOf("SELECT o.id FROM orders o JOIN customers c ON o.customer_id = c.id"));
     }
 

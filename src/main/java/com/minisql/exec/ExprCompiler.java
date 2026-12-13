@@ -28,6 +28,22 @@ public final class ExprCompiler {
     }
 
     public static CompiledExpr compile(Expr expr, Scope scope) {
+        return compileNode(expr, scope).withSql(display(expr));
+    }
+
+    /**
+     * SQL text of an expression without the outermost parentheses that {@link Expr#toSql()} adds,
+     * so EXPLAIN shows {@code age > 30} rather than {@code (age > 30)}.
+     */
+    static String display(Expr expr) {
+        String sql = expr.toSql();
+        boolean compound = expr instanceof Expr.Binary || expr instanceof Expr.Unary || expr instanceof Expr.IsNull
+                || expr instanceof Expr.InList || expr instanceof Expr.Between || expr instanceof Expr.Like
+                || expr instanceof Expr.Case;
+        return compound ? sql.substring(1, sql.length() - 1) : sql;
+    }
+
+    private static CompiledExpr compileNode(Expr expr, Scope scope) {
         return switch (expr) {
             case Expr.Literal l -> literal(l);
             case Expr.ColumnRef ref -> {

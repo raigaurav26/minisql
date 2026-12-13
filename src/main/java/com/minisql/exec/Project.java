@@ -29,6 +29,11 @@ public final class Project implements Operator {
     }
 
     @Override
+    public String describe() {
+        return "Project(" + columns.stream().map(BoundColumn::name).collect(java.util.stream.Collectors.joining(", ")) + ")";
+    }
+
+    @Override
     public void open() {
         child.open();
     }

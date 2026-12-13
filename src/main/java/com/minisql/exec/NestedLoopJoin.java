@@ -46,7 +46,7 @@ public final class NestedLoopJoin implements Operator {
 
     @Override
     public String describe() {
-        return "NestedLoopJoin(" + type + ")";
+        return "NestedLoopJoin(" + type + (condition == null ? "" : ", " + condition.label()) + ")";
     }
 
     @Override
