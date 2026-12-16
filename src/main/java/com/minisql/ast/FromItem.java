@@ -43,6 +43,22 @@ public sealed interface FromItem {
         }
     }
 
+    /**
+     * Rows of {@code source} that satisfy {@code condition}. The parser never produces this: the
+     * optimizer creates it when it pushes a WHERE condition down to a table or join input.
+     */
+    record Filtered(FromItem source, Expr condition) implements FromItem {
+        public Filtered {
+            Objects.requireNonNull(source, "source");
+            Objects.requireNonNull(condition, "condition");
+        }
+
+        @Override
+        public String toSql() {
+            return "(" + source.toSql() + " FILTER " + condition.toSql() + ")";
+        }
+    }
+
     enum JoinType {
         INNER, LEFT, CROSS
     }

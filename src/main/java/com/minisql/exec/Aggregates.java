@@ -1,5 +1,6 @@
 package com.minisql.exec;
 
+import com.minisql.ast.ExprWalker;
 import com.minisql.ast.Expr;
 import com.minisql.error.QueryException;
 import com.minisql.types.DataType;

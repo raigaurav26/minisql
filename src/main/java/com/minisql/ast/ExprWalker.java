@@ -1,6 +1,4 @@
-package com.minisql.exec;
-
-import com.minisql.ast.Expr;
+package com.minisql.ast;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -9,33 +7,33 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** Generic traversal and rewriting of expression trees. */
-final class ExprWalker {
+public final class ExprWalker {
 
-    static final Set<String> AGGREGATES = Set.of("count", "sum", "avg", "min", "max");
+    public static final Set<String> AGGREGATES = Set.of("count", "sum", "avg", "min", "max");
 
     private ExprWalker() {
     }
 
-    static boolean isAggregate(Expr e) {
+    public static boolean isAggregate(Expr e) {
         return e instanceof Expr.FunctionCall f && AGGREGATES.contains(f.name());
     }
 
     /** Calls {@code visit} on every node, parents before children. */
-    static void forEach(Expr e, Consumer<Expr> visit) {
+    public static void forEach(Expr e, Consumer<Expr> visit) {
         visit.accept(e);
         for (Expr child : children(e)) {
             forEach(child, visit);
         }
     }
 
-    static boolean containsAggregate(Expr e) {
+    public static boolean containsAggregate(Expr e) {
         boolean[] found = {false};
         forEach(e, x -> found[0] |= isAggregate(x));
         return found[0];
     }
 
     /** Aggregate calls in the tree, outermost only, in order of appearance. */
-    static void collectAggregates(Expr e, List<Expr.FunctionCall> out) {
+    public static void collectAggregates(Expr e, List<Expr.FunctionCall> out) {
         if (isAggregate(e)) {
             if (!out.contains(e)) {
                 out.add((Expr.FunctionCall) e);
@@ -51,7 +49,7 @@ final class ExprWalker {
      * Top-down rewrite: {@code replace} returns a replacement for a node, or {@code null} to keep the
      * node and rewrite its children instead.
      */
-    static Expr rewrite(Expr e, Function<Expr, Expr> replace) {
+    public static Expr rewrite(Expr e, Function<Expr, Expr> replace) {
         Expr r = replace.apply(e);
         if (r != null) {
             return r;
@@ -79,7 +77,7 @@ final class ExprWalker {
         return exprs.stream().map(x -> rewrite(x, replace)).toList();
     }
 
-    static List<Expr> children(Expr e) {
+    public static List<Expr> children(Expr e) {
         List<Expr> out = new ArrayList<>();
         switch (e) {
             case Expr.Literal l -> { }

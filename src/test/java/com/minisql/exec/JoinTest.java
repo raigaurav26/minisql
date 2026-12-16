@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** INNER, LEFT and CROSS joins, and the choice between hash join and nested-loop join. */
 class JoinTest {
 
-    private final QueryEngine engine = new QueryEngine(new CsvCatalog(Path.of("data")));
+    private final QueryEngine engine = new QueryEngine(new CsvCatalog(Path.of("data")), false);
 
     private List<List<Object>> rows(String sql) {
         return rows(engine, sql);
@@ -185,7 +185,7 @@ class JoinTest {
     void nullKeysNeverMatch(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("a.csv"), "id,k:int\n1,10\n2,\n3,30\n");
         Files.writeString(dir.resolve("b.csv"), "k:int,label\n10,ten\n,nothing\n");
-        QueryEngine e = new QueryEngine(new CsvCatalog(dir));
+        QueryEngine e = new QueryEngine(new CsvCatalog(dir), false);
         assertEquals(List.of(row(1L, "ten")), rows(e, "SELECT a.id, b.label FROM a JOIN b ON a.k = b.k"));
         assertEquals(List.of(row(1L, "ten"), row(2L, null), row(3L, null)),
                 rows(e, "SELECT a.id, b.label FROM a LEFT JOIN b ON a.k = b.k"));
@@ -195,7 +195,7 @@ class JoinTest {
     void intAndDoubleKeysStillMatch(@TempDir Path dir) throws IOException {
         Files.writeString(dir.resolve("a.csv"), "x:int\n1\n2\n");
         Files.writeString(dir.resolve("b.csv"), "y:double\n1.0\n3.5\n");
-        QueryEngine e = new QueryEngine(new CsvCatalog(dir));
+        QueryEngine e = new QueryEngine(new CsvCatalog(dir), false);
         assertEquals(List.of(row(1L, 1.0)), rows(e, "SELECT * FROM a JOIN b ON a.x = b.y"));
     }
 
@@ -205,7 +205,7 @@ class JoinTest {
         Random random = new Random(info.getCurrentRepetition());
         Files.writeString(dir.resolve("l.csv"), randomTable(random, "lid"));
         Files.writeString(dir.resolve("r.csv"), randomTable(random, "rid"));
-        QueryEngine e = new QueryEngine(new CsvCatalog(dir));
+        QueryEngine e = new QueryEngine(new CsvCatalog(dir), false);
         for (String type : List.of("JOIN", "LEFT JOIN")) {
             String hash = "SELECT l.lid, r.rid FROM l " + type + " r ON l.k = r.k AND l.v <= r.v";
             String loop = "SELECT l.lid, r.rid FROM l " + type + " r ON (l.k = r.k OR FALSE) AND l.v <= r.v";

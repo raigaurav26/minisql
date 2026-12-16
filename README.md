@@ -23,7 +23,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 6: `GROUP BY` and aggregates.** Hash aggregation with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (including `DISTINCT`), `HAVING`, grouping by expressions or positions, and clear errors for ungrouped columns.
 - [x] **Day 7: Joins.** `INNER`, `LEFT` and `CROSS` joins (and `FROM a, b`), with a hash join for equality conditions and a nested-loop join for everything else.
 - [x] **Day 8: `EXPLAIN` and `EXPLAIN ANALYZE`.** Prints the operator tree with each operator's conditions, keys and columns; `ANALYZE` runs the query and adds row counts and timings per operator.
-- [ ] Day 9: Optimizer (predicate pushdown, constant folding, projection pruning)
+- [x] **Day 9: Optimizer.** Constant folding, predicate pushdown (below joins, into join keys, `HAVING` into `WHERE`) and projection pruning, checked by a randomized test that compares every result with the unoptimized engine.
 - [ ] Day 10: Subqueries and `WITH`
 - [ ] Day 11: `CREATE TABLE` and `INSERT`
 - [ ] Day 12: Differential testing against H2
@@ -173,10 +173,10 @@ Limit(3)
    └─ Project(city, total)
       └─ Filter(COUNT(*) > 1)
          └─ HashAggregate(group by c.city; SUM(o.amount), COUNT(*))
-            └─ Filter(o.quantity >= 1)
-               └─ HashJoin(INNER, o.customer_id = c.id)
-                  ├─ TableScan(orders AS o)
-                  └─ TableScan(customers AS c)
+            └─ HashJoin(INNER, o.customer_id = c.id)
+               ├─ Filter(o.quantity >= 1)
+               │  └─ TableScan(orders AS o; columns: customer_id, quantity, amount)
+               └─ TableScan(customers AS c; columns: id, city)
 ```
 
 `EXPLAIN ANALYZE` runs the query and adds how many rows each operator returned and the time spent in it (including its inputs):
@@ -187,12 +187,29 @@ Project(name)  [rows=2, time=0.119 ms]
    └─ Sort(pincode)  [rows=3, time=0.111 ms]
       └─ Project(name, pincode)  [rows=5, time=0.033 ms]
          └─ Filter(age > 30)  [rows=5, time=0.025 ms]
-            └─ TableScan(customers)  [rows=8, time=0.009 ms]
+            └─ TableScan(customers; columns: name, pincode, age)  [rows=8, time=0.009 ms]
 ```
 
 Here `Sort` returned only 3 of its 5 rows because `Limit` stopped asking once it had skipped 1 and returned 2. `ANALYZE` works by wrapping every operator in a counting decorator while the plan is built, so the operators themselves stay free of instrumentation code.
 
-The plan above also shows what Day 9's optimizer will fix: the `o.quantity >= 1` filter runs after the join, although it only needs the `orders` table and could run before it.
+### The optimizer
+
+Before a query is planned, a rule-based optimizer rewrites it. In the plan above it moved the `o.quantity >= 1` filter below the join (it only needs `orders`) and cut each scan down to the columns the query uses.
+
+| Rule | Example |
+|------|---------|
+| Constant folding | `amount > 10 * 100` becomes `amount > 1000`; `WHERE 1 = 1 AND x` becomes `WHERE x`; a condition that is always `FALSE` or `NULL` becomes `FALSE` |
+| Predicate pushdown | Each part of `WHERE` moves to the lowest point in the join tree that has the columns it needs |
+| Join condition discovery | `FROM orders o, customers c WHERE o.customer_id = c.id` turns from a cross join plus a filter into a hash join |
+| `HAVING` to `WHERE` | `GROUP BY city HAVING city <> 'Pune'` filters rows before grouping instead of groups after |
+| Projection pruning | Each table scan returns only the columns the query reads |
+
+Getting `LEFT JOIN` right is the subtle part. A `WHERE` condition on the left (preserved) side can move into it, but one on the right side cannot: `WHERE c.premium IS NULL` must see the `NULL`s that the join adds for unmatched rows, so it stays above the join. In the other direction, an `ON` condition that only touches the right side can be applied to the right input before joining.
+
+Two safety nets keep the optimizer honest:
+
+- The query is planned once exactly as written before it is optimized. Any error (unknown column, type mismatch) comes from that first pass, so the optimizer can never hide an error or report a different one. Constant expressions that fail, such as `1 / 0`, are not folded, so they still only fail if a row actually reaches them.
+- A randomized test builds 300 queries from joins (inner, left, comma, three-way), mixed conditions and grouping, runs each with and without the optimizer, and requires exactly the same rows in the same order. Breaking the `LEFT JOIN` rule on purpose makes 26 of them fail.
 
 ### Sorting, limits and filters
 
@@ -274,6 +291,7 @@ src/main/java/com/minisql/
   types/    DataType, Values (comparison, parsing, display)
   csv/      CsvReader (streaming RFC 4180)
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
+  optimizer/ Optimizer, ConstantFolder, OptimizedQuery
   exec/     QueryEngine, ExprCompiler, Functions, Like, AggregatePlan, Aggregates, Joins, PlanPrinter, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow)
   error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```

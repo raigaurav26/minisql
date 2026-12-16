@@ -1,5 +1,6 @@
 package com.minisql.exec;
 
+import com.minisql.ast.ExprWalker;
 import com.minisql.ast.BinaryOp;
 import com.minisql.ast.Expr;
 import com.minisql.ast.FromItem;
@@ -48,6 +49,7 @@ final class Joins {
                 checkUniqueNames(j.left(), seen);
                 checkUniqueNames(j.right(), seen);
             }
+            case FromItem.Filtered f -> checkUniqueNames(f.source(), seen);
         }
     }
 

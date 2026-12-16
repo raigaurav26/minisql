@@ -1,5 +1,6 @@
 package com.minisql.exec;
 
+import com.minisql.ast.ExprWalker;
 import com.minisql.ast.Explain;
 import com.minisql.ast.Expr;
 import com.minisql.ast.FromItem;
@@ -7,6 +8,8 @@ import com.minisql.ast.OrderItem;
 import com.minisql.ast.Select;
 import com.minisql.ast.SelectItem;
 import com.minisql.catalog.Catalog;
+import com.minisql.optimizer.OptimizedQuery;
+import com.minisql.optimizer.Optimizer;
 import com.minisql.error.QueryException;
 import com.minisql.parser.Parser;
 import com.minisql.types.DataType;
@@ -14,6 +17,7 @@ import com.minisql.types.Values;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 
@@ -36,9 +40,16 @@ import java.util.function.UnaryOperator;
 public final class QueryEngine {
 
     private final Catalog catalog;
+    private final Optimizer optimizer;
 
     public QueryEngine(Catalog catalog) {
+        this(catalog, true);
+    }
+
+    /** @param optimize {@code false} runs queries exactly as written, for comparison and testing */
+    public QueryEngine(Catalog catalog, boolean optimize) {
         this.catalog = catalog;
+        this.optimizer = optimize ? new Optimizer(catalog) : null;
     }
 
     public QueryResult execute(String sql) {
@@ -54,11 +65,24 @@ public final class QueryEngine {
     }
 
     /**
+     * Plans the query as written first, which reports any error in it, then plans the optimized
+     * version. That way the optimizer can never hide or change an error, only make queries faster.
+     */
+    private Operator plan(Select select, UnaryOperator<Operator> track) {
+        Operator asWritten = build(select, track, Map.of());
+        if (optimizer == null) {
+            return asWritten;
+        }
+        OptimizedQuery optimized = optimizer.optimize(select);
+        return build(optimized.select(), track, optimized.scanColumns());
+    }
+
+    /**
      * EXPLAIN prints the plan. EXPLAIN ANALYZE builds the plan with every operator wrapped in an
      * {@link Analyzed} counter, runs it to the end, and prints the counts next to each operator.
      */
     private QueryResult explain(Explain explain) {
-        Operator root = explain.analyze() ? plan(explain.query(), Analyzed::new) : plan(explain.query());
+        Operator root = plan(explain.query(), explain.analyze() ? Analyzed::new : op -> op);
         if (explain.analyze()) {
             run(root);
         }
@@ -66,9 +90,12 @@ public final class QueryEngine {
         return new QueryResult(List.of("plan"), List.of(DataType.TEXT), rows);
     }
 
-    /** {@code track} wraps each operator as it is created; EXPLAIN ANALYZE uses it to count rows. */
-    private Operator plan(Select select, UnaryOperator<Operator> track) {
-        Operator root = select.from() == null ? track.apply(new SingleRow()) : scan(select.from(), track);
+    /**
+     * {@code track} wraps each operator as it is created; EXPLAIN ANALYZE uses it to count rows.
+     * {@code scanColumns} limits the columns of each table scan (projection pruning).
+     */
+    private Operator build(Select select, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns) {
+        Operator root = select.from() == null ? track.apply(new SingleRow()) : scan(select.from(), track, scanColumns);
 
         if (select.where() != null) {
             if (ExprWalker.containsAggregate(select.where())) {
@@ -211,15 +238,23 @@ public final class QueryEngine {
         return n;
     }
 
-    private Operator scan(FromItem from, UnaryOperator<Operator> track) {
+    private Operator scan(FromItem from, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns) {
         Joins.checkUniqueNames(from);
-        return source(from, track);
+        return source(from, track, scanColumns);
     }
 
-    private Operator source(FromItem from, UnaryOperator<Operator> track) {
+    private Operator source(FromItem from, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns) {
         return track.apply(switch (from) {
-            case FromItem.TableRef ref -> new TableScan(catalog.table(ref.name()), ref.visibleName());
-            case FromItem.Join join -> Joins.plan(source(join.left(), track), source(join.right(), track), join);
+            case FromItem.TableRef ref -> new TableScan(catalog.table(ref.name()), ref.visibleName(),
+                    scanColumns.get(ref.visibleName()));
+            case FromItem.Join join -> Joins.plan(source(join.left(), track, scanColumns),
+                    source(join.right(), track, scanColumns), join);
+            case FromItem.Filtered f -> {
+                Operator input = source(f.source(), track, scanColumns);
+                CompiledExpr condition = ExprCompiler.compile(f.condition(), input.scope());
+                ExprCompiler.requireType(condition.type(), DataType.BOOL, "WHERE");
+                yield new Filter(input, condition);
+            }
         });
     }
 

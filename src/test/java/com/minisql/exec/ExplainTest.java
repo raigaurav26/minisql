@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExplainTest {
 
-    private final QueryEngine engine = new QueryEngine(new CsvCatalog(Path.of("data")));
+    private final QueryEngine engine = new QueryEngine(new CsvCatalog(Path.of("data")), false);
 
     private List<String> explain(String sql) {
         QueryResult r = engine.execute(sql);
