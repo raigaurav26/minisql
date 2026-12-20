@@ -21,6 +21,9 @@ class RoundTripTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "SELECT name FROM users",
+            "SELECT name FROM t WHERE id IN (SELECT id FROM u) AND id NOT IN (SELECT a FROM b WHERE a > 1)",
+            "WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT x FROM b",
+            "SELECT (SELECT MAX(age) FROM c), EXISTS (SELECT 1 FROM d) FROM t WHERE NOT EXISTS (SELECT 1 FROM e)",
             "SELECT DISTINCT city FROM customers WHERE age BETWEEN 18 AND 30 ORDER BY city DESC LIMIT 5",
             "SELECT c.city, COUNT(*) AS n, AVG(o.amount) FROM orders o JOIN customers c ON o.customer_id = c.id "
                     + "WHERE o.amount > 100.50 AND c.city IN ('Pune', 'Mumbai') GROUP BY c.city HAVING COUNT(*) >= 2 "

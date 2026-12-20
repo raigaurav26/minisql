@@ -172,9 +172,21 @@ class ExpressionParserTest {
     }
 
     @Test
-    void subqueriesAreNotSupportedYet() {
-        assertTrue(fails("a IN (SELECT 1)").reason().startsWith("Subqueries are not supported yet"));
-        assertTrue(fails("(SELECT 1)").reason().startsWith("Subqueries are not supported yet"));
+    void subqueriesParse() {
+        assertInstanceOf(Expr.InSubquery.class, Parser.parseExpression("a IN (SELECT 1)"));
+        Expr.InSubquery notIn = (Expr.InSubquery) Parser.parseExpression("a NOT IN (SELECT id FROM t)");
+        assertTrue(notIn.negated());
+        assertInstanceOf(Expr.ScalarSubquery.class, Parser.parseExpression("(SELECT 1)"));
+        assertInstanceOf(Expr.Exists.class, Parser.parseExpression("EXISTS (SELECT 1 FROM t)"));
+        assertEquals("(NOT (EXISTS (SELECT 1 FROM t)))", shape("NOT EXISTS (SELECT 1 FROM t)"));
+        assertEquals("(x > (SELECT MAX(y) FROM t))", shape("x > (SELECT MAX(y) FROM t)"));
+    }
+
+    @Test
+    void badSubqueries() {
+        assertTrue(fails("EXISTS 1").reason().contains("("), fails("EXISTS 1").reason());
+        assertTrue(fails("EXISTS (1)").reason().startsWith("Expected SELECT after EXISTS ("));
+        assertTrue(fails("a IN (SELECT 1").reason().contains(") to close the subquery"));
     }
 
     @Test

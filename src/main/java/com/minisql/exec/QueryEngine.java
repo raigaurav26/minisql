@@ -7,7 +7,9 @@ import com.minisql.ast.FromItem;
 import com.minisql.ast.OrderItem;
 import com.minisql.ast.Select;
 import com.minisql.ast.SelectItem;
+import com.minisql.ast.Cte;
 import com.minisql.catalog.Catalog;
+import com.minisql.catalog.Column;
 import com.minisql.optimizer.OptimizedQuery;
 import com.minisql.optimizer.Optimizer;
 import com.minisql.error.QueryException;
@@ -16,6 +18,7 @@ import com.minisql.types.DataType;
 import com.minisql.types.Values;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -61,20 +64,48 @@ public final class QueryEngine {
 
     /** Builds the operator tree for a SELECT without running it. */
     public Operator plan(Select select) {
-        return plan(select, op -> op);
+        return plan(select, op -> op, Map.of());
+    }
+
+    /** A WITH query, together with the WITH queries visible where it was defined. */
+    private record CteDef(Select query, Map<String, CteDef> visible) {
+    }
+
+    /** Adds a query's WITH clause to the visible queries; each one sees only those defined before it. */
+    private static Map<String, CteDef> extend(Map<String, CteDef> outer, Select select) {
+        if (select.with().isEmpty()) {
+            return outer;
+        }
+        Map<String, CteDef> visible = new HashMap<>(outer);
+        for (Cte cte : select.with()) {
+            visible.put(cte.name(), new CteDef(cte.query(), Map.copyOf(visible)));
+        }
+        return Map.copyOf(visible);
+    }
+
+    /** Columns of a FROM name: a WITH query's output columns, or a catalog table's. */
+    private List<Column> schemaOf(String name, Map<String, CteDef> ctes) {
+        CteDef def = ctes.get(name);
+        if (def == null) {
+            return catalog.table(name).schema().columns();
+        }
+        return plan(def.query(), op -> op, def.visible()).columns().stream()
+                .map(c -> new Column(c.name(), c.type() == null ? DataType.TEXT : c.type()))
+                .toList();
     }
 
     /**
      * Plans the query as written first, which reports any error in it, then plans the optimized
      * version. That way the optimizer can never hide or change an error, only make queries faster.
      */
-    private Operator plan(Select select, UnaryOperator<Operator> track) {
-        Operator asWritten = build(select, track, Map.of());
+    private Operator plan(Select select, UnaryOperator<Operator> track, Map<String, CteDef> outer) {
+        Map<String, CteDef> ctes = extend(outer, select);
+        Operator asWritten = build(select, track, Map.of(), ctes);
         if (optimizer == null) {
             return asWritten;
         }
-        OptimizedQuery optimized = optimizer.optimize(select);
-        return build(optimized.select(), track, optimized.scanColumns());
+        OptimizedQuery optimized = optimizer.optimize(select, name -> schemaOf(name, ctes));
+        return build(optimized.select(), track, optimized.scanColumns(), ctes);
     }
 
     /**
@@ -82,7 +113,7 @@ public final class QueryEngine {
      * {@link Analyzed} counter, runs it to the end, and prints the counts next to each operator.
      */
     private QueryResult explain(Explain explain) {
-        Operator root = plan(explain.query(), explain.analyze() ? Analyzed::new : op -> op);
+        Operator root = plan(explain.query(), explain.analyze() ? Analyzed::new : op -> op, Map.of());
         if (explain.analyze()) {
             run(root);
         }
@@ -94,8 +125,16 @@ public final class QueryEngine {
      * {@code track} wraps each operator as it is created; EXPLAIN ANALYZE uses it to count rows.
      * {@code scanColumns} limits the columns of each table scan (projection pruning).
      */
-    private Operator build(Select select, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns) {
-        Operator root = select.from() == null ? track.apply(new SingleRow()) : scan(select.from(), track, scanColumns);
+    private Operator build(Select select, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns,
+                           Map<String, CteDef> ctes) {
+        // Subqueries compiled while building this plan see the same WITH queries.
+        return Subqueries.withPlanner(q -> plan(q, op -> op, ctes),
+                () -> buildQuery(select, track, scanColumns, ctes));
+    }
+
+    private Operator buildQuery(Select select, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns,
+                                Map<String, CteDef> ctes) {
+        Operator root = select.from() == null ? track.apply(new SingleRow()) : scan(select.from(), track, scanColumns, ctes);
 
         if (select.where() != null) {
             if (ExprWalker.containsAggregate(select.where())) {
@@ -238,19 +277,25 @@ public final class QueryEngine {
         return n;
     }
 
-    private Operator scan(FromItem from, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns) {
+    private Operator scan(FromItem from, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns,
+                          Map<String, CteDef> ctes) {
         Joins.checkUniqueNames(from);
-        return source(from, track, scanColumns);
+        return source(from, track, scanColumns, ctes);
     }
 
-    private Operator source(FromItem from, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns) {
+    private Operator source(FromItem from, UnaryOperator<Operator> track, Map<String, List<String>> scanColumns,
+                            Map<String, CteDef> ctes) {
         return track.apply(switch (from) {
-            case FromItem.TableRef ref -> new TableScan(catalog.table(ref.name()), ref.visibleName(),
-                    scanColumns.get(ref.visibleName()));
-            case FromItem.Join join -> Joins.plan(source(join.left(), track, scanColumns),
-                    source(join.right(), track, scanColumns), join);
+            case FromItem.TableRef ref -> {
+                CteDef cte = ctes.get(ref.name());
+                yield cte != null
+                        ? new CteScan(plan(cte.query(), track, cte.visible()), ref.name(), ref.visibleName())
+                        : new TableScan(catalog.table(ref.name()), ref.visibleName(), scanColumns.get(ref.visibleName()));
+            }
+            case FromItem.Join join -> Joins.plan(source(join.left(), track, scanColumns, ctes),
+                    source(join.right(), track, scanColumns, ctes), join);
             case FromItem.Filtered f -> {
-                Operator input = source(f.source(), track, scanColumns);
+                Operator input = source(f.source(), track, scanColumns, ctes);
                 CompiledExpr condition = ExprCompiler.compile(f.condition(), input.scope());
                 ExprCompiler.requireType(condition.type(), DataType.BOOL, "WHERE");
                 yield new Filter(input, condition);

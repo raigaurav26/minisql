@@ -6,7 +6,10 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-/** Generic traversal and rewriting of expression trees. */
+/**
+ * Generic traversal and rewriting of expression trees. Subqueries are opaque: the walk does not
+ * enter their SELECT, whose columns and aggregates belong to the inner query.
+ */
 public final class ExprWalker {
 
     public static final Set<String> AGGREGATES = Set.of("count", "sum", "avg", "min", "max");
@@ -66,6 +69,9 @@ public final class ExprWalker {
                     rewrite(b.high(), replace), b.negated());
             case Expr.Like l -> new Expr.Like(rewrite(l.operand(), replace), rewrite(l.pattern(), replace), l.negated());
             case Expr.FunctionCall f -> new Expr.FunctionCall(f.name(), all(f.args(), replace), f.distinct());
+            case Expr.ScalarSubquery q -> q;
+            case Expr.Exists x -> x;
+            case Expr.InSubquery in -> new Expr.InSubquery(rewrite(in.operand(), replace), in.query(), in.negated());
             case Expr.Case c -> new Expr.Case(
                     c.operand() == null ? null : rewrite(c.operand(), replace),
                     c.whens().stream().map(w -> new Expr.When(rewrite(w.condition(), replace), rewrite(w.result(), replace))).toList(),
@@ -103,6 +109,9 @@ public final class ExprWalker {
                 out.add(l.pattern());
             }
             case Expr.FunctionCall f -> out.addAll(f.args());
+            case Expr.ScalarSubquery q -> { }
+            case Expr.Exists x -> { }
+            case Expr.InSubquery in -> out.add(in.operand());
             case Expr.Case c -> {
                 if (c.operand() != null) {
                     out.add(c.operand());

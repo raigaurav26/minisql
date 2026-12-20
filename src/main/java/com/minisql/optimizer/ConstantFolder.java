@@ -58,7 +58,9 @@ final class ConstantFolder {
     static boolean isConstant(Expr e) {
         boolean[] variable = {false};
         ExprWalker.forEach(e, x -> variable[0] |= x instanceof Expr.ColumnRef || x instanceof Expr.Star
-                || ExprWalker.isAggregate(x));
+                || ExprWalker.isAggregate(x)
+                // Subqueries read tables; they must not run while the plan is being built.
+                || x instanceof Expr.ScalarSubquery || x instanceof Expr.InSubquery || x instanceof Expr.Exists);
         return !variable[0];
     }
 

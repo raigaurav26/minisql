@@ -178,6 +178,46 @@ public sealed interface Expr {
         }
     }
 
+    /**
+     * A subquery used as a value: {@code (SELECT MAX(age) FROM customers)}. It must return one
+     * column; no rows gives NULL and more than one row is an error.
+     */
+    record ScalarSubquery(Select query) implements Expr {
+        public ScalarSubquery {
+            Objects.requireNonNull(query, "query");
+        }
+
+        @Override
+        public String toSql() {
+            return "(" + query.toSql() + ")";
+        }
+    }
+
+    /** {@code x [NOT] IN (SELECT ...)}, with the same NULL rules as an IN list. */
+    record InSubquery(Expr operand, Select query, boolean negated) implements Expr {
+        public InSubquery {
+            Objects.requireNonNull(operand, "operand");
+            Objects.requireNonNull(query, "query");
+        }
+
+        @Override
+        public String toSql() {
+            return "(" + operand.toSql() + (negated ? " NOT IN (" : " IN (") + query.toSql() + "))";
+        }
+    }
+
+    /** {@code EXISTS (SELECT ...)}: TRUE if the subquery returns at least one row. Never NULL. */
+    record Exists(Select query) implements Expr {
+        public Exists {
+            Objects.requireNonNull(query, "query");
+        }
+
+        @Override
+        public String toSql() {
+            return "(EXISTS (" + query.toSql() + "))";
+        }
+    }
+
     /** One {@code WHEN condition THEN result} branch of a {@link Case}. */
     record When(Expr condition, Expr result) {
         public When {

@@ -19,9 +19,22 @@ public record Select(
         Expr having,
         List<OrderItem> orderBy,
         Expr limit,
-        Expr offset) implements Statement {
+        Expr offset,
+        List<Cte> with) implements Statement {
+
+    /** A SELECT without a WITH clause. */
+    public Select(boolean distinct, List<SelectItem> items, FromItem from, Expr where, List<Expr> groupBy,
+                  Expr having, List<OrderItem> orderBy, Expr limit, Expr offset) {
+        this(distinct, items, from, where, groupBy, having, orderBy, limit, offset, List.of());
+    }
+
+    /** The same query with a different WITH clause. */
+    public Select withCtes(List<Cte> ctes) {
+        return new Select(distinct, items, from, where, groupBy, having, orderBy, limit, offset, ctes);
+    }
 
     public Select {
+        with = List.copyOf(with);
         items = List.copyOf(items);
         groupBy = List.copyOf(groupBy);
         orderBy = List.copyOf(orderBy);
@@ -36,7 +49,11 @@ public record Select(
 
     @Override
     public String toSql() {
-        StringBuilder sb = new StringBuilder("SELECT ");
+        StringBuilder sb = new StringBuilder();
+        if (!with.isEmpty()) {
+            sb.append("WITH ").append(with.stream().map(Cte::toSql).collect(Collectors.joining(", "))).append(' ');
+        }
+        sb.append("SELECT ");
         if (distinct) {
             sb.append("DISTINCT ");
         }

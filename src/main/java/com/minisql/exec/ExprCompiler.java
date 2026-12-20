@@ -39,7 +39,7 @@ public final class ExprCompiler {
         String sql = expr.toSql();
         boolean compound = expr instanceof Expr.Binary || expr instanceof Expr.Unary || expr instanceof Expr.IsNull
                 || expr instanceof Expr.InList || expr instanceof Expr.Between || expr instanceof Expr.Like
-                || expr instanceof Expr.Case;
+                || expr instanceof Expr.Case || expr instanceof Expr.InSubquery || expr instanceof Expr.Exists;
         return compound ? sql.substring(1, sql.length() - 1) : sql;
     }
 
@@ -63,6 +63,9 @@ public final class ExprCompiler {
             case Expr.Between b -> between(b, scope);
             case Expr.Like l -> like(l, scope);
             case Expr.Case c -> caseExpr(c, scope);
+            case Expr.ScalarSubquery q -> Subqueries.scalar(q, scope);
+            case Expr.InSubquery in -> Subqueries.in(in, scope);
+            case Expr.Exists x -> Subqueries.exists(x, scope);
         };
     }
 

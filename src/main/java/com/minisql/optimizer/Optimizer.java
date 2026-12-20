@@ -48,6 +48,14 @@ public final class Optimizer {
     }
 
     public OptimizedQuery optimize(Select select) {
+        return optimize(select, name -> catalog.table(name).schema().columns());
+    }
+
+    /**
+     * @param schemaOf columns of a table name used in FROM; the engine passes one that also knows
+     *                 the queries of the WITH clause
+     */
+    public OptimizedQuery optimize(Select select, java.util.function.Function<String, List<Column>> schemaOf) {
         List<String> rules = new ArrayList<>();
         Select s = fold(select);
         if (!s.equals(select)) {
@@ -58,7 +66,7 @@ public final class Optimizer {
             return new OptimizedQuery(s, Map.of(), rules);
         }
         Map<String, List<Column>> tables = new LinkedHashMap<>();
-        collectTables(s.from(), tables);
+        collectTables(s.from(), tables, schemaOf);
 
         List<Expr> where = s.where() == null ? new ArrayList<>() : conjuncts(s.where());
         Expr having = s.having();
@@ -80,7 +88,7 @@ public final class Optimizer {
         }
 
         Select optimized = new Select(s.distinct(), s.items(), from, null, s.groupBy(), having,
-                s.orderBy(), s.limit(), s.offset());
+                s.orderBy(), s.limit(), s.offset(), s.with());
         Map<String, List<String>> columns = pruneColumns(optimized, tables);
         if (!columns.isEmpty()) {
             rules.add("projection pruning");
@@ -97,7 +105,7 @@ public final class Optimizer {
                 .map(o -> new OrderItem(foldKey(o.expr()), o.descending())).toList();
         return new Select(s.distinct(), items, s.from() == null ? null : foldFrom(s.from()),
                 foldOrNull(s.where()), groupBy, foldOrNull(s.having()), orderBy,
-                foldOrNull(s.limit()), foldOrNull(s.offset()));
+                foldOrNull(s.limit()), foldOrNull(s.offset()), s.with());
     }
 
     /** Folds a select item, keeping its output column name: {@code SELECT 1 + 1} is still called "(1 + 1)". */
@@ -178,14 +186,15 @@ public final class Optimizer {
 
     // ------------------------------------------------------------------ tables and columns
 
-    private void collectTables(FromItem f, Map<String, List<Column>> out) {
+    private static void collectTables(FromItem f, Map<String, List<Column>> out,
+                                      java.util.function.Function<String, List<Column>> schemaOf) {
         switch (f) {
-            case FromItem.TableRef t -> out.put(t.visibleName(), catalog.table(t.name()).schema().columns());
+            case FromItem.TableRef t -> out.put(t.visibleName(), schemaOf.apply(t.name()));
             case FromItem.Join j -> {
-                collectTables(j.left(), out);
-                collectTables(j.right(), out);
+                collectTables(j.left(), out, schemaOf);
+                collectTables(j.right(), out, schemaOf);
             }
-            case FromItem.Filtered x -> collectTables(x.source(), out);
+            case FromItem.Filtered x -> collectTables(x.source(), out, schemaOf);
         }
     }
 

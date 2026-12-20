@@ -24,7 +24,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 7: Joins.** `INNER`, `LEFT` and `CROSS` joins (and `FROM a, b`), with a hash join for equality conditions and a nested-loop join for everything else.
 - [x] **Day 8: `EXPLAIN` and `EXPLAIN ANALYZE`.** Prints the operator tree with each operator's conditions, keys and columns; `ANALYZE` runs the query and adds row counts and timings per operator.
 - [x] **Day 9: Optimizer.** Constant folding, predicate pushdown (below joins, into join keys, `HAVING` into `WHERE`) and projection pruning, checked by a randomized test that compares every result with the unoptimized engine.
-- [ ] Day 10: Subqueries and `WITH`
+- [x] **Day 10: Subqueries and `WITH`.** `IN (SELECT ...)`, `EXISTS`, scalar subqueries used as values, and `WITH` queries (chained, reusable, visible inside subqueries). Correlated subqueries are rejected with a clear error.
 - [ ] Day 11: `CREATE TABLE` and `INSERT`
 - [ ] Day 12: Differential testing against H2
 - [ ] Day 13: Interactive shell and benchmark
@@ -271,6 +271,23 @@ ORDER BY total DESC
 - Joins are left-deep, so `a JOIN b ... JOIN c ...` joins `a` and `b` first. Self-joins work with aliases; using the same name twice, or an unqualified column that exists in both tables, is reported as an error.
 - A randomized test runs the same join through both algorithms on data with duplicates and `NULL`s and checks that they agree.
 
+### Subqueries and `WITH`
+
+```sql
+WITH big AS (SELECT customer_id, amount FROM orders WHERE amount > 4000)
+SELECT c.name, b.amount
+FROM big b JOIN customers c ON b.customer_id = c.id
+WHERE c.age > (SELECT AVG(age) FROM customers)
+  AND c.id IN (SELECT id FROM customers WHERE premium)
+```
+
+- **`IN (SELECT ...)`** runs the subquery once and hashes its values. It follows SQL's `NULL` rules: if the value is not found and the subquery returned a `NULL`, the answer is unknown, so `x NOT IN (...)` filters out every row when the list holds a `NULL`. Over an empty subquery `IN` is false and `NOT IN` is true.
+- **`EXISTS (SELECT ...)`** is true when the subquery returns at least one row.
+- **Scalar subqueries** like `(SELECT MAX(amount) FROM orders)` can be used anywhere a value can. They must return one column; no rows gives `NULL`, and more than one row is an error.
+- Each subquery runs at most once per query and its result is cached. `EXPLAIN` plans subqueries but never runs them.
+- **`WITH name AS (...)`** defines a named query that the main query, later `WITH` queries and subqueries can read like a table, with or without an alias. A `WITH` name hides a table of the same name. `EXPLAIN` shows it as `CteScan(name)` with the named query's plan below it.
+- **Correlated subqueries** (ones that use a column of the outer query, such as `WHERE o.customer_id = c.id`) are not supported yet, and say so: `Correlated subqueries are not supported yet: the subquery uses c.id from the outer query`.
+
 Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE`.
 
 ## Build and test
@@ -287,11 +304,11 @@ mvn verify
 src/main/java/com/minisql/
   lexer/    Token, TokenType, Lexer
   parser/   Parser (recursive descent)
-  ast/      Select, FromItem, SelectItem, OrderItem, Expr and operators
+  ast/      Select, Cte, FromItem, SelectItem, OrderItem, Expr and operators
   types/    DataType, Values (comparison, parsing, display)
   csv/      CsvReader (streaming RFC 4180)
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
   optimizer/ Optimizer, ConstantFolder, OptimizedQuery
-  exec/     QueryEngine, ExprCompiler, Functions, Like, AggregatePlan, Aggregates, Joins, PlanPrinter, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow)
+  exec/     QueryEngine, ExprCompiler, Subqueries, Functions, Like, AggregatePlan, Aggregates, Joins, PlanPrinter, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow, CteScan)
   error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```

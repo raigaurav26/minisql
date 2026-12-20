@@ -80,8 +80,8 @@ public final class Parser {
     // ---------------------------------------------------------------- statements
 
     private Statement statement() {
-        if (check(SELECT)) {
-            return select();
+        if (check(SELECT) || check(WITH)) {
+            return query();
         }
         if (match(EXPLAIN)) {
             boolean analyze = false;
@@ -89,12 +89,38 @@ public final class Parser {
                 advance();
                 analyze = true;
             }
-            if (!check(SELECT)) {
+            if (!check(SELECT) && !check(WITH)) {
                 throw errorAtCurrent("Expected SELECT after EXPLAIN" + (analyze ? " ANALYZE" : ""));
             }
-            return new com.minisql.ast.Explain(select(), analyze);
+            return new com.minisql.ast.Explain(query(), analyze);
         }
         throw errorAtCurrent("Expected a statement (only SELECT and EXPLAIN are supported so far)");
+    }
+
+    /** {@code [WITH name AS (query), ...] SELECT ...} */
+    private Select query() {
+        if (!match(WITH)) {
+            return select();
+        }
+        List<com.minisql.ast.Cte> ctes = new ArrayList<>();
+        do {
+            Token nameToken = peek();
+            String name = name("a name for the WITH query");
+            for (com.minisql.ast.Cte c : ctes) {
+                if (c.name().equals(name)) {
+                    throw error("WITH query name '" + name + "' is used more than once", nameToken);
+                }
+            }
+            expect(AS, "AS after the WITH query name");
+            expect(LPAREN, "( before the WITH query");
+            Select q = query();
+            expect(RPAREN, ") after the WITH query");
+            ctes.add(new com.minisql.ast.Cte(name, q));
+        } while (match(COMMA));
+        if (!check(SELECT)) {
+            throw errorAtCurrent("Expected SELECT after the WITH clause");
+        }
+        return select().withCtes(ctes);
     }
 
     private Select select() {
@@ -290,8 +316,10 @@ public final class Parser {
 
     private Expr inList(Expr left, boolean negated) {
         expect(LPAREN, "( after IN");
-        if (check(SELECT)) {
-            throw errorAtCurrent("Subqueries are not supported yet");
+        if (check(SELECT) || check(WITH)) {
+            Select q = query();
+            expect(RPAREN, ") to close the subquery");
+            return new Expr.InSubquery(left, q, negated);
         }
         List<Expr> values = new ArrayList<>();
         do {
@@ -383,8 +411,10 @@ public final class Parser {
             }
             case LPAREN -> {
                 advance();
-                if (check(SELECT)) {
-                    throw errorAtCurrent("Subqueries are not supported yet");
+                if (check(SELECT) || check(WITH)) {
+                    Select q = query();
+                    expect(RPAREN, ") to close the subquery");
+                    return new Expr.ScalarSubquery(q);
                 }
                 Expr inner = expression();
                 expect(RPAREN, ")");
@@ -392,6 +422,16 @@ public final class Parser {
             }
             case CASE -> {
                 return caseExpr();
+            }
+            case EXISTS -> {
+                advance();
+                expect(LPAREN, "( after EXISTS");
+                if (!check(SELECT) && !check(WITH)) {
+                    throw errorAtCurrent("Expected SELECT after EXISTS (");
+                }
+                Select q = query();
+                expect(RPAREN, ") to close the subquery");
+                return new Expr.Exists(q);
             }
             case IDENTIFIER, QUOTED_IDENTIFIER -> {
                 return nameExpr();
