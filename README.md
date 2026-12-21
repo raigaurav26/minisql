@@ -25,7 +25,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 8: `EXPLAIN` and `EXPLAIN ANALYZE`.** Prints the operator tree with each operator's conditions, keys and columns; `ANALYZE` runs the query and adds row counts and timings per operator.
 - [x] **Day 9: Optimizer.** Constant folding, predicate pushdown (below joins, into join keys, `HAVING` into `WHERE`) and projection pruning, checked by a randomized test that compares every result with the unoptimized engine.
 - [x] **Day 10: Subqueries and `WITH`.** `IN (SELECT ...)`, `EXISTS`, scalar subqueries used as values, and `WITH` queries (chained, reusable, visible inside subqueries). Correlated subqueries are rejected with a clear error.
-- [ ] Day 11: `CREATE TABLE` and `INSERT`
+- [x] **Day 11: `CREATE TABLE` and `INSERT`.** New tables are CSV files with typed headers. `INSERT ... VALUES` and `INSERT ... SELECT` check every value's type, then rewrite the file through a temporary file and an atomic rename, so a table is never left half written.
 - [ ] Day 12: Differential testing against H2
 - [ ] Day 13: Interactive shell and benchmark
 - [ ] Day 14: Architecture diagram and polish
@@ -124,6 +124,22 @@ How column types are chosen:
 - A header can set the type itself, for example `pincode:text` or `amount:double`. Values that don't fit are reported with the file, line and column.
 
 The CSV reader follows RFC 4180: quoted fields can hold commas, line breaks and `""` quotes, and it accepts `\n`, `\r\n` and `\r` line endings and a UTF-8 byte order mark. Loaded tables are cached and reloaded when the file changes. Table names are matched against the folder listing rather than turned into a path, so a name like `../secret` cannot read files outside the folder.
+
+## Creating tables and inserting rows
+
+```sql
+CREATE TABLE notes (id int, body text, score double, done bool);
+INSERT INTO notes VALUES (1, 'hi, there', 2, TRUE), (2, NULL, NULL, FALSE);
+INSERT INTO notes (id, body) SELECT id, name FROM customers WHERE premium;
+```
+
+- `CREATE TABLE` makes `notes.csv` with a typed header, `id:int,body:text,score:double,done:bool`. Type names such as `integer`, `varchar(40)` and `decimal(10, 2)` are accepted. `IF NOT EXISTS` skips a table that is already there. Table names must be plain names (letters, digits and `_`) because they become file names.
+- `INSERT` takes `VALUES` rows or a `SELECT`, with an optional column list. Columns that are left out get `NULL`. Values can be any expression, including subqueries.
+- Every value is type checked against its column before anything is written: `NULL` fits any column, an `int` fits a `double` column, and anything else must match exactly (`Column 'id' is INT, but the value 'x' is TEXT`).
+- **All or nothing.** The engine computes every new row first, so an error in any row (a type mismatch, `1 / 0`) leaves the table untouched. `INSERT INTO t SELECT * FROM t` reads only the rows that were there before.
+- **Crash safe.** The whole table, old rows plus new, is written to a temporary file in the same folder and then renamed over the old file in one atomic step. A crash part way leaves either the old file or the new one, never half of one.
+- The rewritten file gets a typed header, so a column's type cannot drift later (a `text` column holding only digits stays `text`).
+- Limits, by design of the CSV format: a line break inside a value is stored as `\n`, and a one-column table cannot store `NULL` because that row would be an empty line, which CSV readers skip. This is reported as an error instead of losing the row.
 
 ## Running queries
 
@@ -304,9 +320,9 @@ mvn verify
 src/main/java/com/minisql/
   lexer/    Token, TokenType, Lexer
   parser/   Parser (recursive descent)
-  ast/      Select, Cte, FromItem, SelectItem, OrderItem, Expr and operators
+  ast/      Select, Cte, CreateTable, ColumnDef, Insert, FromItem, SelectItem, OrderItem, Expr and operators
   types/    DataType, Values (comparison, parsing, display)
-  csv/      CsvReader (streaming RFC 4180)
+  csv/      CsvReader (streaming RFC 4180), CsvWriter
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
   optimizer/ Optimizer, ConstantFolder, OptimizedQuery
   exec/     QueryEngine, ExprCompiler, Subqueries, Functions, Like, AggregatePlan, Aggregates, Joins, PlanPrinter, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow, CteScan)

@@ -21,6 +21,11 @@ class RoundTripTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "SELECT name FROM users",
+            "CREATE TABLE notes (id int, \"Body\" text, score double, done bool)",
+            "CREATE TABLE IF NOT EXISTS t (a varchar(20))",
+            "INSERT INTO t VALUES (1, 'a'), (2 + 3, NULL)",
+            "INSERT INTO t (b, a) SELECT name, id FROM u WHERE id IN (SELECT x FROM v)",
+            "INSERT INTO t WITH w AS (SELECT 1 AS x) SELECT x FROM w",
             "SELECT name FROM t WHERE id IN (SELECT id FROM u) AND id NOT IN (SELECT a FROM b WHERE a > 1)",
             "WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT x FROM b",
             "SELECT (SELECT MAX(age) FROM c), EXISTS (SELECT 1 FROM d) FROM t WHERE NOT EXISTS (SELECT 1 FROM e)",

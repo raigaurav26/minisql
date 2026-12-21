@@ -7,6 +7,7 @@ import com.minisql.ast.Select;
 import com.minisql.ast.SelectItem;
 import com.minisql.error.SqlSyntaxException;
 import org.junit.jupiter.api.Test;
+import java.util.List;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -186,5 +187,34 @@ class SelectParserTest {
     @Test
     void lexerErrorsSurfaceThroughParser() {
         assertEquals("Unterminated string literal", fails("SELECT 'abc").reason());
+    }
+
+    @Test
+    void createTableAndInsertParse() {
+        var create = (com.minisql.ast.CreateTable) Parser.parse("create table if not exists T (Id INTEGER, name VARCHAR(30))");
+        assertEquals("t", create.name());
+        assertTrue(create.ifNotExists());
+        assertEquals(List.of(new com.minisql.ast.ColumnDef("id", com.minisql.types.DataType.INT),
+                new com.minisql.ast.ColumnDef("name", com.minisql.types.DataType.TEXT)), create.columns());
+
+        var insert = (com.minisql.ast.Insert) Parser.parse("INSERT INTO t (a, b) VALUES (1, 'x'), (2, NULL);");
+        assertEquals(List.of("a", "b"), insert.columns());
+        assertEquals(2, insert.values().size());
+        assertNull(insert.query());
+        assertNotNull(((com.minisql.ast.Insert) Parser.parse("INSERT INTO t SELECT * FROM u")).query());
+    }
+
+    @Test
+    void badCreateTableAndInsert() {
+        assertEquals("Expected TABLE after CREATE but found 'INDEX'",
+                assertThrows(SqlSyntaxException.class, () -> Parser.parse("CREATE INDEX i")).reason());
+        assertEquals("Expected a column type (int, double, text or bool) but found ')'",
+                assertThrows(SqlSyntaxException.class, () -> Parser.parse("CREATE TABLE t (a)")).reason());
+        assertEquals("Expected INTO after INSERT but found 't'",
+                assertThrows(SqlSyntaxException.class, () -> Parser.parse("INSERT t VALUES (1)")).reason());
+        assertEquals("Expected VALUES or SELECT but found end of input",
+                assertThrows(SqlSyntaxException.class, () -> Parser.parse("INSERT INTO t")).reason());
+        assertEquals("Column 'a' is listed more than once",
+                assertThrows(SqlSyntaxException.class, () -> Parser.parse("INSERT INTO t (a, a) VALUES (1, 2)")).reason());
     }
 }

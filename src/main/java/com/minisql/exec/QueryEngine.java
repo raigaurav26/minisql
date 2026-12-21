@@ -8,6 +8,10 @@ import com.minisql.ast.OrderItem;
 import com.minisql.ast.Select;
 import com.minisql.ast.SelectItem;
 import com.minisql.ast.Cte;
+import com.minisql.ast.CreateTable;
+import com.minisql.ast.Insert;
+import com.minisql.catalog.Schema;
+import com.minisql.catalog.Table;
 import com.minisql.catalog.Catalog;
 import com.minisql.catalog.Column;
 import com.minisql.optimizer.OptimizedQuery;
@@ -59,7 +63,104 @@ public final class QueryEngine {
         return switch (Parser.parse(sql)) {
             case Select select -> run(plan(select));
             case Explain explain -> explain(explain);
+            case CreateTable create -> createTable(create);
+            case Insert insert -> insert(insert);
         };
+    }
+
+    private QueryResult createTable(CreateTable create) {
+        if (create.ifNotExists() && catalog.tableNames().contains(create.name())) {
+            return status("Table " + create.name() + " already exists");
+        }
+        catalog.createTable(create.name(),
+                create.columns().stream().map(c -> new Column(c.name(), c.type())).toList());
+        return status("Created table " + create.name());
+    }
+
+    /**
+     * Computes every new row first, checking each value against its column's type, and only then
+     * hands them to the catalog in one call. So an error in any row leaves the table unchanged, and
+     * {@code INSERT INTO t SELECT ... FROM t} reads only the rows that were there before.
+     */
+    private QueryResult insert(Insert insert) {
+        Table table = catalog.table(insert.table());
+        Schema schema = table.schema();
+        int[] targets;
+        if (insert.columns().isEmpty()) {
+            targets = new int[schema.size()];
+            for (int i = 0; i < targets.length; i++) {
+                targets[i] = i;
+            }
+        } else {
+            targets = new int[insert.columns().size()];
+            for (int i = 0; i < targets.length; i++) {
+                String name = insert.columns().get(i);
+                targets[i] = schema.find(name).orElseThrow(() -> new QueryException(
+                        "Table " + table.name() + " has no column '" + name + "' (columns: "
+                                + String.join(", ", schema.columns().stream().map(Column::name).toList()) + ")"));
+            }
+        }
+
+        List<Object[]> rows = new ArrayList<>();
+        if (insert.query() != null) {
+            QueryResult result = run(plan(insert.query()));
+            if (result.columns().size() != targets.length) {
+                throw new QueryException("INSERT INTO " + table.name() + " expects " + count(targets.length, "column")
+                        + " but the query returns " + result.columns().size());
+            }
+            for (int i = 0; i < targets.length; i++) {
+                Column column = schema.column(targets[i]);
+                checkType(column, result.types().get(i), "the query gives " + result.types().get(i) + " for it");
+            }
+            for (Object[] values : result.rows()) {
+                rows.add(fullRow(schema, targets, values));
+            }
+        } else {
+            for (List<Expr> exprs : insert.values()) {
+                if (exprs.size() != targets.length) {
+                    throw new QueryException("INSERT INTO " + table.name() + " expects " + count(targets.length, "value")
+                            + " per row but a row of VALUES has " + exprs.size());
+                }
+                List<SelectItem> items = exprs.stream().map(e -> new SelectItem(e, null)).toList();
+                QueryResult result = run(plan(new Select(false, items, null, null, List.of(), null, List.of(), null, null)));
+                for (int i = 0; i < targets.length; i++) {
+                    DataType type = result.types().get(i);
+                    checkType(schema.column(targets[i]), type, "the value " + exprs.get(i).toSql() + " is " + type);
+                }
+                rows.add(fullRow(schema, targets, result.rows().get(0)));
+            }
+        }
+        catalog.insert(table.name(), rows);
+        return status("Inserted " + count(rows.size(), "row") + " into " + table.name());
+    }
+
+    /** NULL fits any column and an INT fits a DOUBLE column; otherwise the types must match. */
+    private static void checkType(Column column, DataType given, String what) {
+        if (given == null || given == column.type() || (given == DataType.INT && column.type() == DataType.DOUBLE)) {
+            return;
+        }
+        throw new QueryException("Column '" + column.name() + "' is " + column.type() + ", but " + what);
+    }
+
+    /** Places values at their target columns, NULL elsewhere, widening INT to DOUBLE where needed. */
+    private static Object[] fullRow(Schema schema, int[] targets, Object[] values) {
+        Object[] row = new Object[schema.size()];
+        for (int i = 0; i < targets.length; i++) {
+            Object v = values[i];
+            if (v instanceof Long l && schema.column(targets[i]).type() == DataType.DOUBLE) {
+                v = l.doubleValue();
+            }
+            row[targets[i]] = v;
+        }
+        return row;
+    }
+
+    private static String count(int n, String noun) {
+        return n + " " + noun + (n == 1 ? "" : "s");
+    }
+
+    private static QueryResult status(String message) {
+        return new QueryResult(List.of("result"), List.of(DataType.TEXT), List.<Object[]>of(new Object[]{message}));
     }
 
     /** Builds the operator tree for a SELECT without running it. */

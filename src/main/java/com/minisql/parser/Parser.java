@@ -1,6 +1,9 @@
 package com.minisql.parser;
 
 import com.minisql.ast.BinaryOp;
+import com.minisql.ast.ColumnDef;
+import com.minisql.ast.CreateTable;
+import com.minisql.ast.Insert;
 import com.minisql.ast.Expr;
 import com.minisql.ast.FromItem;
 import com.minisql.ast.FromItem.JoinType;
@@ -13,6 +16,7 @@ import com.minisql.error.SqlSyntaxException;
 import com.minisql.lexer.Lexer;
 import com.minisql.lexer.Token;
 import com.minisql.lexer.TokenType;
+import com.minisql.types.DataType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -94,7 +98,99 @@ public final class Parser {
             }
             return new com.minisql.ast.Explain(query(), analyze);
         }
-        throw errorAtCurrent("Expected a statement (only SELECT and EXPLAIN are supported so far)");
+        if (match(CREATE)) {
+            return createTable();
+        }
+        if (match(INSERT)) {
+            return insert();
+        }
+        throw errorAtCurrent("Expected a statement (SELECT, EXPLAIN, CREATE TABLE or INSERT)");
+    }
+
+    /** After CREATE: {@code TABLE [IF NOT EXISTS] name (column type, ...)}. */
+    private Statement createTable() {
+        expect(TABLE, "TABLE after CREATE");
+        boolean ifNotExists = false;
+        if (check(IDENTIFIER) && peek().name().equals("if")) {
+            advance();
+            expect(NOT, "NOT after IF");
+            expect(EXISTS, "EXISTS after IF NOT");
+            ifNotExists = true;
+        }
+        String table = name("a table name");
+        expect(LPAREN, "( before the column list");
+        List<ColumnDef> columns = new ArrayList<>();
+        do {
+            Token nameToken = peek();
+            String column = name("a column name");
+            for (ColumnDef c : columns) {
+                if (c.name().equals(column)) {
+                    throw error("Column '" + column + "' is listed more than once", nameToken);
+                }
+            }
+            columns.add(new ColumnDef(column, columnType()));
+        } while (match(COMMA));
+        expect(RPAREN, ") after the column list");
+        return new CreateTable(table, columns, ifNotExists);
+    }
+
+    /** A type name such as {@code int} or {@code varchar(40)}; a length in parentheses is accepted and ignored. */
+    private DataType columnType() {
+        Token typeToken = peek();
+        if (!check(IDENTIFIER)) {
+            throw errorAtCurrent("Expected a column type (int, double, text or bool)");
+        }
+        DataType type;
+        try {
+            type = DataType.fromName(advance().name());
+        } catch (IllegalArgumentException e) {
+            throw error(e.getMessage(), typeToken);
+        }
+        if (match(LPAREN)) {
+            expect(INTEGER, "a length");
+            if (match(COMMA)) {
+                expect(INTEGER, "a scale");
+            }
+            expect(RPAREN, ") after the length");
+        }
+        return type;
+    }
+
+    /** After INSERT: {@code INTO table [(column, ...)] VALUES (...), ...} or {@code ... SELECT ...}. */
+    private Statement insert() {
+        expect(INTO, "INTO after INSERT");
+        String table = name("a table name");
+        List<String> columns = new ArrayList<>();
+        if (match(LPAREN)) {
+            do {
+                Token nameToken = peek();
+                String column = name("a column name");
+                if (columns.contains(column)) {
+                    throw error("Column '" + column + "' is listed more than once", nameToken);
+                }
+                columns.add(column);
+            } while (match(COMMA));
+            expect(RPAREN, ") after the column list");
+        }
+        if (check(SELECT) || check(WITH)) {
+            return new Insert(table, columns, List.of(), query());
+        }
+        expect(VALUES, "VALUES or SELECT");
+        List<List<Expr>> rows = new ArrayList<>();
+        do {
+            Token start = expect(LPAREN, "( before the values");
+            List<Expr> row = new ArrayList<>();
+            do {
+                row.add(expression());
+            } while (match(COMMA));
+            expect(RPAREN, ") after the values");
+            if (!rows.isEmpty() && row.size() != rows.get(0).size()) {
+                throw error("Every row of VALUES must have the same number of values: the first has "
+                        + rows.get(0).size() + ", this one has " + row.size(), start);
+            }
+            rows.add(row);
+        } while (match(COMMA));
+        return new Insert(table, columns, rows, null);
     }
 
     /** {@code [WITH name AS (query), ...] SELECT ...} */
