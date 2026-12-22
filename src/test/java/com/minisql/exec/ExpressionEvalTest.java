@@ -160,6 +160,14 @@ class ExpressionEvalTest {
         assertEquals(3.14, eval("ROUND(3.14159, 2)"));
         assertEquals(3.0, eval("ROUND(2.5)"));
         assertEquals(7L, eval("ROUND(7)"));
+        // negative digits round to tens, hundreds...; found by the H2 differential test
+        assertEquals(20L, eval("ROUND(15, -1)"));
+        assertEquals(-20L, eval("ROUND(-15, -1)"));
+        assertEquals(0L, eval("ROUND(4, -1)"));
+        assertEquals(1200.0, eval("ROUND(1234.5, -2)"));
+        assertEquals(0L, eval("ROUND(123, -1000000)"));
+        assertEquals(2.5, eval("ROUND(2.5, 1000000)"));
+        assertEquals("Integer overflow in ROUND", fails("ROUND(9223372036854775807, -1)").getMessage());
         assertEquals("x", eval("COALESCE(NULL, 'x', 'y')"));
         assertEquals(2.0, eval("COALESCE(NULL, 2, 3.5)"), "mixed numeric COALESCE is DOUBLE");
         assertNull(eval("COALESCE(NULL, NULL)"));

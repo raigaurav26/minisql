@@ -74,11 +74,25 @@ final class Functions {
             if (v == null || d == null) {
                 return null;
             }
+            // Past these limits rounding changes nothing (or gives 0), and huge scales would be slow.
+            int scale = (int) Math.max(-400, Math.min(400, (Long) d));
             if (v instanceof Long l) {
-                return l;
+                if (scale >= 0) {
+                    return l;
+                }
+                // ROUND(15, -1) is 20: negative digits round to tens, hundreds and so on
+                java.math.BigDecimal rounded = java.math.BigDecimal.valueOf(l).setScale(scale, java.math.RoundingMode.HALF_UP);
+                try {
+                    return rounded.longValueExact();
+                } catch (ArithmeticException e) {
+                    throw new QueryException("Integer overflow in " + shown);
+                }
             }
-            return java.math.BigDecimal.valueOf((Double) v)
-                    .setScale((int) (long) (Long) d, java.math.RoundingMode.HALF_UP).doubleValue();
+            double x = (Double) v;
+            if (!Double.isFinite(x)) {
+                return x;
+            }
+            return java.math.BigDecimal.valueOf(x).setScale(scale, java.math.RoundingMode.HALF_UP).doubleValue();
         }, value.type());
     }
 

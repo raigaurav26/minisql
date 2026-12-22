@@ -26,7 +26,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 9: Optimizer.** Constant folding, predicate pushdown (below joins, into join keys, `HAVING` into `WHERE`) and projection pruning, checked by a randomized test that compares every result with the unoptimized engine.
 - [x] **Day 10: Subqueries and `WITH`.** `IN (SELECT ...)`, `EXISTS`, scalar subqueries used as values, and `WITH` queries (chained, reusable, visible inside subqueries). Correlated subqueries are rejected with a clear error.
 - [x] **Day 11: `CREATE TABLE` and `INSERT`.** New tables are CSV files with typed headers. `INSERT ... VALUES` and `INSERT ... SELECT` check every value's type, then rewrite the file through a temporary file and an atomic rename, so a table is never left half written.
-- [ ] Day 12: Differential testing against H2
+- [x] **Day 12: Differential testing against H2.** 1,200 random queries over random tables run on minisql and on the H2 database, and every answer must match. It found a real bug on its first run (`ROUND` with negative digits).
 - [ ] Day 13: Interactive shell and benchmark
 - [ ] Day 14: Architecture diagram and polish
 
@@ -313,6 +313,17 @@ Requires Java 21 and Maven.
 ```bash
 mvn verify
 ```
+
+### Checking answers against a real database
+
+Hand-written tests only check the cases someone thought of, so minisql is also tested against [H2](https://h2database.com), a mature Java SQL database (a test-only dependency; the engine itself has none).
+
+- For each of 40 seeds, the test creates three random tables in both engines, using minisql's own `CREATE TABLE` and `INSERT`, with duplicates, `NULL`s and sometimes no rows at all.
+- It then generates 30 random, type-correct queries per seed: filters, `LIKE`, `IN`, `BETWEEN`, `CASE`, functions, inner, left and cross joins (up to three tables), `GROUP BY` with `HAVING`, `DISTINCT`, `ORDER BY` with `LIMIT`/`OFFSET`, `IN`/`EXISTS`/scalar subqueries and `WITH` queries.
+- Each query is written once for each engine. The two versions differ only where H2 spells the same meaning differently: decimal literals are cast to `DOUBLE PRECISION`, `ORDER BY` adds `NULLS LAST` (minisql's rule), and `AVG` of integers is cast to a double.
+- Every answer must match H2's, as a multiset of rows, or in order when there is an `ORDER BY` (which always covers every output column, so the order is fully defined). It must also match minisql with the optimizer turned off.
+- A failure prints the seed and both versions of the SQL, so it can be replayed.
+- Planting known bugs (`NOT IN` ignoring `NULL`s, `DESC` sorting ascending) fails 17 and 25 of the 40 seeds. On its first run the test found a real bug: `ROUND(15, -1)` returned `15` instead of `20`.
 
 ## Project layout
 
