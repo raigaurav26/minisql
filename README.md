@@ -27,7 +27,7 @@ Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the
 - [x] **Day 10: Subqueries and `WITH`.** `IN (SELECT ...)`, `EXISTS`, scalar subqueries used as values, and `WITH` queries (chained, reusable, visible inside subqueries). Correlated subqueries are rejected with a clear error.
 - [x] **Day 11: `CREATE TABLE` and `INSERT`.** New tables are CSV files with typed headers. `INSERT ... VALUES` and `INSERT ... SELECT` check every value's type, then rewrite the file through a temporary file and an atomic rename, so a table is never left half written.
 - [x] **Day 12: Differential testing against H2.** 1,200 random queries over random tables run on minisql and on the H2 database, and every answer must match. It found a real bug on its first run (`ROUND` with negative digits).
-- [ ] Day 13: Interactive shell and benchmark
+- [x] **Day 13: Interactive shell and benchmark.** A runnable jar with a SQL shell (multi-line statements, `.tables`, `.schema`, `.timer`), and a benchmark on 200,000 generated orders that led to two speed-ups: a faster number comparison and a top-N heap for `ORDER BY ... LIMIT` (1.36 s down to 8 ms).
 - [ ] Day 14: Architecture diagram and polish
 
 ## The tokenizer
@@ -185,7 +185,7 @@ ORDER BY total DESC LIMIT 3
 
 ```
 Limit(3)
-└─ Sort(total DESC)
+└─ Sort(total DESC; top 3)
    └─ Project(city, total)
       └─ Filter(COUNT(*) > 1)
          └─ HashAggregate(group by c.city; SUM(o.amount), COUNT(*))
@@ -200,13 +200,13 @@ Limit(3)
 ```
 Project(name)  [rows=2, time=0.119 ms]
 └─ Limit(2 OFFSET 1)  [rows=2, time=0.115 ms]
-   └─ Sort(pincode)  [rows=3, time=0.111 ms]
+   └─ Sort(pincode; top 3)  [rows=3, time=0.111 ms]
       └─ Project(name, pincode)  [rows=5, time=0.033 ms]
          └─ Filter(age > 30)  [rows=5, time=0.025 ms]
             └─ TableScan(customers; columns: name, pincode, age)  [rows=8, time=0.009 ms]
 ```
 
-Here `Sort` returned only 3 of its 5 rows because `Limit` stopped asking once it had skipped 1 and returned 2. `ANALYZE` works by wrapping every operator in a counting decorator while the plan is built, so the operators themselves stay free of instrumentation code.
+Here `Sort` kept only the best 3 of its 5 input rows (`top 3`, because `LIMIT 2 OFFSET 1` needs only 3), and `Limit` skipped 1 and returned 2. `ANALYZE` works by wrapping every operator in a counting decorator while the plan is built, so the operators themselves stay free of instrumentation code.
 
 ### The optimizer
 
@@ -306,6 +306,62 @@ WHERE c.age > (SELECT AVG(age) FROM customers)
 
 Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE`.
 
+## Interactive shell
+
+```bash
+mvn package
+java -jar target/minisql.jar data
+```
+
+```
+minisql: a SQL engine over the CSV files in /home/you/minisql/data
+End statements with ;  Type .help for commands, .quit to leave.
+minisql> SELECT city, COUNT(*) AS n
+      ->   FROM customers GROUP BY city ORDER BY n DESC LIMIT 2;
++--------+---+
+| city   | n |
++--------+---+
+| Mumbai | 2 |
+| Pune   | 2 |
++--------+---+
+2 rows
+minisql> .schema orders
+orders (id INT, customer_id INT, product TEXT, quantity INT, amount DOUBLE, ordered_on TEXT)  -- 10 rows
+```
+
+- Statements end with `;` and can span lines. A `;` inside a string, a quoted name or a comment does not end the statement.
+- Commands: `.tables`, `.schema [table]`, `.timer on|off` (time each statement), `.optimizer on|off`, `.help`, `.quit` (or Ctrl+D).
+- Errors are printed and the shell keeps going. Syntax errors point at the exact spot with a caret.
+- Scripts can be piped in: `java -jar target/minisql.jar data < script.sql`. The exit status is 1 if any statement failed.
+
+## Benchmark
+
+```bash
+mvn package
+java -cp target/minisql.jar com.minisql.bench.Benchmark [--customers 10000] [--orders 200000] [--runs 5]
+```
+
+It generates 10,000 customers and 200,000 orders from a fixed seed, then reports the median time of each query with the optimizer on and off (after two warm-up runs) and checks that both give the same answer. On a 4-core cloud VM with Java 21:
+
+10,000 customers, 200,000 orders. Loading both CSV files: 394 ms
+
+| Query | Rows | Optimizer on | Optimizer off |
+|---|---:|---:|---:|
+| Scan and filter | 1 | 10 ms | 8.16 ms |
+| Group by, top 10 | 10 | 31 ms | 23 ms |
+| Hash join + group by | 8 | 42 ms | 36 ms |
+| Join, filters on both sides | 13,032 | 11 ms | 29 ms |
+| Comma join (needs the optimizer) | 1 | 10 ms | not run (nested loop over every pair) |
+| NOT IN subquery | 1 | 7.34 ms | 5.15 ms |
+| Distinct + sort | 12 | 17 ms | 17 ms |
+| Sort, top 100 | 100 | 8.12 ms | 5.71 ms |
+
+What the numbers show:
+
+- **The optimizer pays off on joins.** Moving `c.age > 60` and `o.quantity = 1` below the join makes it about 2.5 times faster. For `FROM orders o, customers c WHERE o.customer_id = c.id`, the optimizer turns the cross product into a hash join: 10 ms instead of a nested loop over 2 billion pairs, which is why that run is skipped with the optimizer off.
+- **It costs a little on simple queries.** Every query is planned twice (once as written, so errors are reported exactly as written, then optimized), and projection pruning copies each scanned row into a narrower array. Since tables are already in memory, that copy is pure overhead for a plain scan. It saves memory when rows are held, as in a hash join's build side or a sort.
+- **The benchmark found two slow spots, both fixed on Day 13.** Comparing two doubles went through `BigDecimal` (exact, but slow), so sorting 200,000 rows took 1.36 s. Doubles are now compared directly, and so are integers and doubles below 2^53, where the conversion is exact. Then `ORDER BY ... LIMIT n` now keeps only the best `n + offset` rows in a heap (shown as `Sort(...; top n)` in `EXPLAIN`) instead of sorting everything. The top-100 query went from 1,364 ms to 8 ms, and a randomized test checks that the heap gives exactly the rows a full stable sort gives.
+
 ## Build and test
 
 Requires Java 21 and Maven.
@@ -337,5 +393,7 @@ src/main/java/com/minisql/
   catalog/  Column, Schema, Table, Catalog, CsvCatalog, CsvTableLoader
   optimizer/ Optimizer, ConstantFolder, OptimizedQuery
   exec/     QueryEngine, ExprCompiler, Subqueries, Functions, Like, AggregatePlan, Aggregates, Joins, PlanPrinter, operators (TableScan, HashJoin, NestedLoopJoin, Filter, Project, HashAggregate, Distinct, Sort, Limit, SingleRow, CteScan)
+  shell/    Shell (interactive SQL shell, jar entry point), StatementSplitter
+  bench/    Benchmark
   error/    SqlSyntaxException, CsvFormatException, CatalogException, QueryException
 ```

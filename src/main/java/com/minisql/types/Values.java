@@ -44,6 +44,9 @@ public final class Values {
         if (a instanceof Long x && b instanceof Long y) {
             return Long.compare(x, y);
         }
+        if (a instanceof Double x && b instanceof Double y) {
+            return compareDoubles(x, y);
+        }
         if (a instanceof Number x && b instanceof Number y) {
             return compareNumbers(x, y);
         }
@@ -61,8 +64,25 @@ public final class Values {
         return compare(a, b) == 0;
     }
 
+    /** Like {@link Double#compare} except that {@code -0.0} equals {@code 0.0}, as in SQL. */
+    private static int compareDoubles(double x, double y) {
+        if (x < y) {
+            return -1;
+        }
+        if (x > y) {
+            return 1;
+        }
+        return x == y ? 0 : Double.compare(x, y); // only NaN is left
+    }
+
+    /** Every long up to 2^53 is exactly a double, so such values can be compared as doubles. */
+    private static final long EXACT_DOUBLE = 1L << 53;
+
     /** Exact comparison of a long and a double, without losing precision for large longs. */
     private static int compareNumbers(Number x, Number y) {
+        if (fitsDouble(x) && fitsDouble(y)) {
+            return compareDoubles(x.doubleValue(), y.doubleValue());
+        }
         if (x instanceof Double dx && Double.isNaN(dx) || y instanceof Double dy && Double.isNaN(dy)) {
             return Double.compare(x.doubleValue(), y.doubleValue());
         }
@@ -72,6 +92,10 @@ public final class Values {
             return Double.compare(x.doubleValue(), y.doubleValue()); // infinities
         }
         return bx.compareTo(by);
+    }
+
+    private static boolean fitsDouble(Number n) {
+        return !(n instanceof Long l) || (l <= EXACT_DOUBLE && l >= -EXACT_DOUBLE);
     }
 
     private static BigDecimal toBig(double d) {

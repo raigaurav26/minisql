@@ -46,6 +46,9 @@ import java.util.function.UnaryOperator;
  */
 public final class QueryEngine {
 
+    /** Largest LIMIT (and OFFSET) for which ORDER BY keeps only the top rows instead of sorting all. */
+    static final long TOP_N_MAX = 100_000;
+
     private final Catalog catalog;
     private final Optimizer optimizer;
 
@@ -309,12 +312,14 @@ public final class QueryEngine {
         if (select.distinct()) {
             root = track.apply(new Distinct(root));
         }
+        long limit = select.limit() == null ? Limit.NONE : constantCount(select.limit(), "LIMIT");
+        long offset = select.offset() == null ? 0 : constantCount(select.offset(), "OFFSET");
         if (!keys.isEmpty()) {
-            root = track.apply(new Sort(root, keys));
+            // ORDER BY ... LIMIT n only needs the first n + offset rows: keep those in a heap
+            boolean topN = limit != Limit.NONE && limit <= TOP_N_MAX && offset <= TOP_N_MAX;
+            root = track.apply(new Sort(root, keys, topN ? limit + offset : Sort.NO_TOP));
         }
         if (select.limit() != null || select.offset() != null) {
-            long limit = select.limit() == null ? Limit.NONE : constantCount(select.limit(), "LIMIT");
-            long offset = select.offset() == null ? 0 : constantCount(select.offset(), "OFFSET");
             root = track.apply(new Limit(root, limit, offset));
         }
         if (exprs.size() > visible) {

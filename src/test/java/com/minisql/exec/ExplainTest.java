@@ -41,7 +41,7 @@ class ExplainTest {
     void fullPlanTree() {
         assertEquals(List.of(
                         "Limit(3)",
-                        "└─ Sort(total DESC)",
+                        "└─ Sort(total DESC; top 3)",
                         "   └─ Project(city, total)",
                         "      └─ Filter(COUNT(*) > 1)",
                         "         └─ HashAggregate(group by c.city; SUM(o.amount), COUNT(*))",
@@ -77,7 +77,7 @@ class ExplainTest {
         assertEquals(List.of(
                         "Project(name)",
                         "└─ Limit(2 OFFSET 1)",
-                        "   └─ Sort(pincode)",
+                        "   └─ Sort(pincode; top 3)",
                         "      └─ Project(name, pincode)",
                         "         └─ Filter(age > 30)",
                         "            └─ TableScan(customers)"),
@@ -112,7 +112,7 @@ class ExplainTest {
         List<String> expected = List.of(
                 "Project(name)|2",
                 "└─ Limit(2 OFFSET 1)|2",
-                "   └─ Sort(pincode)|3",
+                "   └─ Sort(pincode; top 3)|3",
                 "      └─ Project(name, pincode)|5",
                 "         └─ Filter(age > 30)|5",
                 "            └─ TableScan(customers)|8");

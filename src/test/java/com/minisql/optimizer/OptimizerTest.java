@@ -35,7 +35,7 @@ class OptimizerTest {
     void filterOnOneTableMovesBelowTheJoin() {
         assertEquals(List.of(
                         "Limit(3)",
-                        "└─ Sort(total DESC)",
+                        "└─ Sort(total DESC; top 3)",
                         "   └─ Project(city, total)",
                         "      └─ Filter(COUNT(*) > 1)",
                         "         └─ HashAggregate(group by c.city; SUM(o.amount), COUNT(*))",
