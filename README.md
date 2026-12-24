@@ -2,33 +2,139 @@
 
 [![CI](https://github.com/raigaurav26/minisql/actions/workflows/ci.yml/badge.svg)](https://github.com/raigaurav26/minisql/actions/workflows/ci.yml)
 
-A SQL query engine written from scratch in Java 21. It has no parser generator and no database library underneath, just the same pieces a real database uses: a tokenizer, a recursive-descent parser, a query planner with an optimizer, and an iterator-based executor that runs queries over CSV files.
+A SQL query engine written from scratch in Java 21. It has no parser generator and no database library underneath, just the same pieces a real database uses: a tokenizer, a recursive-descent parser, a rule-based optimizer, a query planner and an iterator-based executor that runs queries over CSV files.
 
-The goal is to show how a SQL query goes from text to results:
+- About 6,800 lines of engine code with **no runtime dependencies**, and about 4,200 lines of tests.
+- **1,340 test runs** on every push: unit tests, 300 parser round-trips, 300 optimizer-on vs optimizer-off comparisons, and **1,200 random queries checked against the H2 database**.
+- Syntax errors point at the exact spot: `Expected an expression but found end of input at line 1, column 11`, with the line and a caret.
+
+## Quick start
+
+Requires Java 21 and Maven.
+
+```bash
+mvn package
+java -jar target/minisql.jar data
+```
 
 ```
-SQL text ──► Lexer ──► Parser ──► AST ──► Planner ──► Optimizer ──► Executor ──► rows
-           (tokens)                    (logical plan)  (rewrites)   (Volcano iterators)
+minisql> SELECT c.city, COUNT(*) AS orders, SUM(o.amount) AS total
+      ->   FROM orders o JOIN customers c ON o.customer_id = c.id
+      ->  GROUP BY c.city ORDER BY total DESC LIMIT 3;
++-----------+--------+---------+
+| city      | orders | total   |
++-----------+--------+---------+
+| Bengaluru |      2 | 31989.0 |
+| Mumbai    |      3 | 10447.0 |
+| Pune      |      2 |  3897.5 |
++-----------+--------+---------+
+3 rows
 ```
 
-## Status
+Or from Java:
 
-Work in progress, built one step a day. See [docs/PLAN.md](docs/PLAN.md) for the full plan.
+```java
+QueryEngine engine = new QueryEngine(new CsvCatalog(Path.of("data")));
+QueryResult result = engine.execute("SELECT name FROM customers WHERE age > 30 ORDER BY name");
+System.out.print(result.format());
+```
 
-- [x] **Day 1: Tokenizer.** Hand-written single-pass lexer with keywords, quoted identifiers, string escapes, numbers with exponents, comments, and line/column tracking.
-- [x] **Day 2: Parser and AST.** Recursive-descent parser for full `SELECT` statements (joins, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`/`OFFSET`), expression precedence, `CASE`, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, and an AST that prints itself back to SQL.
-- [x] **Day 3: Types and CSV tables.** RFC 4180 CSV reader, per-column type inference (`INT`, `DOUBLE`, `BOOL`, `TEXT`), optional typed headers, and a catalog that maps a folder of CSV files to tables.
-- [x] **Day 4: Executor.** Expression compiler with up-front type checking and SQL three-valued `NULL` logic, Volcano-style operators (scan, filter, project), scalar functions, and a `QueryEngine` that runs `SELECT ... FROM ... WHERE` over CSV tables.
-- [x] **Day 5: Sorting and richer filters.** `ORDER BY` (stable, multi-key, by name, alias, position or expression), `LIMIT`/`OFFSET`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN` and `CASE`.
-- [x] **Day 6: `GROUP BY` and aggregates.** Hash aggregation with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (including `DISTINCT`), `HAVING`, grouping by expressions or positions, and clear errors for ungrouped columns.
-- [x] **Day 7: Joins.** `INNER`, `LEFT` and `CROSS` joins (and `FROM a, b`), with a hash join for equality conditions and a nested-loop join for everything else.
-- [x] **Day 8: `EXPLAIN` and `EXPLAIN ANALYZE`.** Prints the operator tree with each operator's conditions, keys and columns; `ANALYZE` runs the query and adds row counts and timings per operator.
-- [x] **Day 9: Optimizer.** Constant folding, predicate pushdown (below joins, into join keys, `HAVING` into `WHERE`) and projection pruning, checked by a randomized test that compares every result with the unoptimized engine.
-- [x] **Day 10: Subqueries and `WITH`.** `IN (SELECT ...)`, `EXISTS`, scalar subqueries used as values, and `WITH` queries (chained, reusable, visible inside subqueries). Correlated subqueries are rejected with a clear error.
-- [x] **Day 11: `CREATE TABLE` and `INSERT`.** New tables are CSV files with typed headers. `INSERT ... VALUES` and `INSERT ... SELECT` check every value's type, then rewrite the file through a temporary file and an atomic rename, so a table is never left half written.
-- [x] **Day 12: Differential testing against H2.** 1,200 random queries over random tables run on minisql and on the H2 database, and every answer must match. It found a real bug on its first run (`ROUND` with negative digits).
-- [x] **Day 13: Interactive shell and benchmark.** A runnable jar with a SQL shell (multi-line statements, `.tables`, `.schema`, `.timer`), and a benchmark on 200,000 generated orders that led to two speed-ups: a faster number comparison and a top-N heap for `ORDER BY ... LIMIT` (1.36 s down to 8 ms).
-- [ ] Day 14: Architecture diagram and polish
+## What it supports
+
+| Area | Supported |
+|---|---|
+| Queries | `SELECT [DISTINCT]`, `WHERE`, `GROUP BY` + `HAVING`, `ORDER BY` (names, aliases, positions, expressions), `LIMIT` / `OFFSET` |
+| Joins | `INNER`, `LEFT`, `CROSS`, `FROM a, b`; hash join for equality conditions, nested-loop join for the rest |
+| Expressions | arithmetic, comparisons, `AND` / `OR` / `NOT` with three-valued `NULL` logic, `LIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`, `CASE`, `\|\|` |
+| Functions | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (also `DISTINCT`), `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE` |
+| Subqueries | `IN (SELECT ...)`, `EXISTS`, scalar subqueries, `WITH` queries |
+| Writes | `CREATE TABLE`, `INSERT ... VALUES`, `INSERT ... SELECT`, crash-safe file rewrite |
+| Tools | `EXPLAIN`, `EXPLAIN ANALYZE`, interactive shell, benchmark |
+| Types | `INT` (64-bit, overflow is an error), `DOUBLE`, `TEXT`, `BOOL`, inferred from CSV data or declared in the header |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    SQL["SQL text"] --> Lexer --> Parser --> AST
+    AST --> Check["Plan as written<br/>(type checks, errors)"]
+    AST --> Optimizer["Optimizer<br/>(rewrites the AST)"]
+    Optimizer --> Planner["Planner<br/>(QueryEngine.build)"]
+    Planner --> Ops["Operator tree"]
+    Ops --> Exec["Executor<br/>(Volcano: open / next / close)"]
+    Exec --> Result["QueryResult"]
+    Catalog[("CsvCatalog<br/>folder of .csv files")] -. "schemas" .-> Check
+    Catalog -. "schemas" .-> Optimizer
+    Catalog -. "rows" .-> Exec
+    AST -- "CREATE TABLE / INSERT" --> Writes["Type-checked rows"] --> Catalog
+```
+
+Life of a query, using the one from the quick start:
+
+1. **Lexer** (`lexer`): the text becomes tokens such as `SELECT`, `IDENTIFIER(c)`, `DOT`, `IDENTIFIER(city)`, each with its line and column for error messages.
+2. **Parser** (`parser`): a recursive-descent parser builds an immutable AST (`ast`) of records: a `Select` with a `Join` in `FROM`, `GROUP BY c.city`, and so on. Every node can print itself back to SQL, which the round-trip tests use.
+3. **Plan as written**: the planner first builds the plan for the query exactly as written. This is where unknown columns, type errors such as `name + 1`, and ungrouped columns are reported, so the optimizer can never change or hide an error.
+4. **Optimizer** (`optimizer`): rules rewrite the AST. They fold constants, push each filter down to the table it reads, turn `WHERE a.x = b.y` into a join key, move `HAVING` conditions that need no aggregate into `WHERE`, and note which columns each table scan needs.
+5. **Planner** (`exec/QueryEngine`): turns the optimized AST into operators and compiles every expression once against its input's columns, so names become row positions and types are known before any row is read.
+6. **Executor** (`exec`): operators pull rows from their children one at a time (the Volcano model). `HashJoin` builds a hash table on one side, `HashAggregate` groups rows, and `Sort` with `LIMIT` keeps only the best rows in a heap.
+
+The plan for that query, from `EXPLAIN`:
+
+```
+Limit(3)
+└─ Sort(total DESC; top 3)
+   └─ Project(city, orders, total)
+      └─ HashAggregate(group by c.city; COUNT(*), SUM(o.amount))
+         └─ HashJoin(INNER, o.customer_id = c.id)
+            ├─ TableScan(orders AS o; columns: customer_id, amount)
+            └─ TableScan(customers AS c; columns: id, city)
+```
+
+| Package | What it does |
+|---|---|
+| `lexer` | Single-pass tokenizer with keywords, quoted names, escapes, comments and positions |
+| `parser`, `ast` | Recursive-descent parser and the immutable syntax tree |
+| `types`, `csv`, `catalog` | Values and comparisons, RFC 4180 CSV reading and writing, tables as CSV files |
+| `optimizer` | Rule-based rewrites: folding, pushdown, join discovery, pruning |
+| `exec` | Expression compiler, planner and operators (scan, filter, project, joins, aggregate, sort, limit, distinct, subqueries) |
+| `shell`, `bench` | The interactive shell (the jar's entry point) and the benchmark |
+
+## How it is tested
+
+- **Unit tests** for every stage, with exact error messages checked.
+- **Round trips**: 300 random expression trees are printed to SQL and parsed again, and must come back unchanged.
+- **Optimizer differential**: 300 random queries must give the same rows with the optimizer on and off.
+- **Join differential**: random joins must give the same rows with the hash join and the nested-loop join.
+- **Differential testing against H2**: 1,200 random queries over random tables must give the same answers as a real database (see [below](#checking-answers-against-a-real-database)).
+- **Bug planting**: each randomized test was checked by planting known bugs (`NOT IN` ignoring `NULL`s, wrong `LEFT JOIN` padding, an unstable top-N heap) and confirming that the test fails.
+
+## Limitations
+
+These are left out on purpose, to keep the engine small:
+
+- Correlated subqueries (they are rejected with an error that names the outer column), `UPDATE`, `DELETE`, `UNION`, window functions and `NULLS FIRST`.
+- Tables are loaded fully into memory and cached; there are no indexes, and a query runs on one thread.
+- `INSERT` rewrites the whole CSV file, which is safe but is O(table size) per statement.
+- Optimizer decisions are rule-based, with no statistics or cost model.
+
+## How it was built
+
+One step a day over 14 days, each ending with a green build. See [docs/PLAN.md](docs/PLAN.md) for the original plan.
+
+- **Day 1: Tokenizer.** Hand-written single-pass lexer with keywords, quoted identifiers, string escapes, numbers with exponents, comments, and line/column tracking.
+- **Day 2: Parser and AST.** Recursive-descent parser for full `SELECT` statements (joins, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`/`OFFSET`), expression precedence, `CASE`, `IN`, `BETWEEN`, `LIKE`, `IS NULL`, and an AST that prints itself back to SQL.
+- **Day 3: Types and CSV tables.** RFC 4180 CSV reader, per-column type inference (`INT`, `DOUBLE`, `BOOL`, `TEXT`), optional typed headers, and a catalog that maps a folder of CSV files to tables.
+- **Day 4: Executor.** Expression compiler with up-front type checking and SQL three-valued `NULL` logic, Volcano-style operators (scan, filter, project), scalar functions, and a `QueryEngine` that runs `SELECT ... FROM ... WHERE` over CSV tables.
+- **Day 5: Sorting and richer filters.** `ORDER BY` (stable, multi-key, by name, alias, position or expression), `LIMIT`/`OFFSET`, `DISTINCT`, `LIKE`, `IN`, `BETWEEN` and `CASE`.
+- **Day 6: `GROUP BY` and aggregates.** Hash aggregation with `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (including `DISTINCT`), `HAVING`, grouping by expressions or positions, and clear errors for ungrouped columns.
+- **Day 7: Joins.** `INNER`, `LEFT` and `CROSS` joins (and `FROM a, b`), with a hash join for equality conditions and a nested-loop join for everything else.
+- **Day 8: `EXPLAIN` and `EXPLAIN ANALYZE`.** Prints the operator tree with each operator's conditions, keys and columns; `ANALYZE` runs the query and adds row counts and timings per operator.
+- **Day 9: Optimizer.** Constant folding, predicate pushdown (below joins, into join keys, `HAVING` into `WHERE`) and projection pruning, checked by a randomized test that compares every result with the unoptimized engine.
+- **Day 10: Subqueries and `WITH`.** `IN (SELECT ...)`, `EXISTS`, scalar subqueries used as values, and `WITH` queries (chained, reusable, visible inside subqueries). Correlated subqueries are rejected with a clear error.
+- **Day 11: `CREATE TABLE` and `INSERT`.** New tables are CSV files with typed headers. `INSERT ... VALUES` and `INSERT ... SELECT` check every value's type, then rewrite the file through a temporary file and an atomic rename, so a table is never left half written.
+- **Day 12: Differential testing against H2.** 1,200 random queries over random tables run on minisql and on the H2 database, and every answer must match. It found a real bug on its first run (`ROUND` with negative digits).
+- **Day 13: Interactive shell and benchmark.** A runnable jar with a SQL shell (multi-line statements, `.tables`, `.schema`, `.timer`), and a benchmark on 200,000 generated orders that led to two speed-ups: a faster number comparison and a top-N heap for `ORDER BY ... LIMIT` (1.36 s down to 8 ms).
+- **Day 14: Architecture diagram and polish.** This README's quick start, feature table, architecture diagram, testing summary and limitations, plus a final cleanup.
 
 ## The tokenizer
 

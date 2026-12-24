@@ -12,6 +12,8 @@ package com.minisql.error;
  */
 public class SqlSyntaxException extends RuntimeException {
 
+    private static final long serialVersionUID = 1L;
+
     private final String reason;
     private final int line;
     private final int column;

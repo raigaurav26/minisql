@@ -106,4 +106,10 @@ class ShellTest {
         assertTrue(out.startsWith(Shell.PROMPT + Shell.CONTINUE + "+---+"), out);
         assertTrue(out.endsWith(Shell.PROMPT));
     }
+
+    @Test
+    void asciiPlanTreesForTerminalsWithoutBoxCharacters() {
+        assertEquals("   |- Filter(x)", Shell.ascii("   ├─ Filter(x)"));
+        assertEquals("|  `- TableScan(t)", Shell.ascii("│  └─ TableScan(t)"));
+    }
 }

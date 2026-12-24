@@ -14,7 +14,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
@@ -176,9 +175,4 @@ class H2DifferentialTest {
         }
         return Integer.compare(a.size(), b.size());
     };
-
-    @SuppressWarnings("unused")
-    private static String show(Object[] row) {
-        return Arrays.toString(row);
-    }
 }

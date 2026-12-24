@@ -1,6 +1,6 @@
 # minisql build plan
 
-A SQL query engine built in small daily steps. Each day ends with a green build and a commit to `main`.
+A SQL query engine built in small daily steps. Each day ended with a green build and a commit to `main`. All 14 days are done; the notes at the end say where the build differed from the plan.
 
 | Day | Goal | Done when |
 |-----|------|-----------|
@@ -23,4 +23,12 @@ A SQL query engine built in small daily steps. Each day ends with a green build 
 
 - Plain Java 21, no parser generators, no frameworks. JUnit 5 for tests (H2 only as a test dependency on Day 12).
 - Every error points at the line and column of the problem.
-- Each stage is a separate package: `lexer`, `parser`, `ast`, `catalog`, `plan`, `optimizer`, `exec`.
+- Each stage is a separate package: `lexer`, `parser`, `ast`, `types`, `csv`, `catalog`, `optimizer`, `exec`, plus `shell` and `bench`.
+
+## Where the build differed from the plan
+
+- **Day 8:** no separate logical-plan layer was built. The planner turns the AST straight into operators, and `EXPLAIN` prints that operator tree. The optimizer (Day 9) rewrites the AST instead, which kept every rule small and easy to test.
+- **Day 9:** to keep the optimizer from ever changing an error, every query is planned as written first (which reports errors), then planned again after optimizing.
+- **Day 11:** a one-column table cannot store `NULL`, because the row would be a blank line in the CSV file. `INSERT` reports this instead of losing the row.
+- **Day 12:** the H2 comparison found a real bug on its first run (`ROUND` with negative digits), fixed the same day.
+- **Day 13:** the benchmark found two slow spots, both fixed that day: double comparison went through `BigDecimal`, and `ORDER BY ... LIMIT` sorted every row. The top-100 query went from 1.36 s to 8 ms.

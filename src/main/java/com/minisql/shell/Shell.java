@@ -39,6 +39,7 @@ public final class Shell {
     private boolean optimize = true;
     private QueryEngine plainEngine;
     private int errors;
+    private boolean asciiTrees;
 
     public Shell(Catalog catalog, PrintStream out, boolean interactive) {
         this.catalog = catalog;
@@ -63,6 +64,13 @@ public final class Shell {
         }
         boolean interactive = System.console() != null;
         Shell shell = new Shell(catalog, System.out, interactive);
+        // terminals that cannot show the box-drawing characters of EXPLAIN get plain ASCII lines
+        String encoding = System.getProperty("stdout.encoding", java.nio.charset.Charset.defaultCharset().name());
+        try {
+            shell.asciiTrees = !java.nio.charset.Charset.forName(encoding).newEncoder().canEncode("└─├│");
+        } catch (RuntimeException unknownCharset) {
+            shell.asciiTrees = true;
+        }
         if (interactive) {
             System.out.println("minisql: a SQL engine over the CSV files in " + catalog.directory());
             System.out.println("End statements with ;  Type .help for commands, .quit to leave.");
@@ -112,7 +120,7 @@ public final class Shell {
             if (result.columns().equals(List.of("result"))) {
                 out.println(result.get(0, 0)); // CREATE TABLE / INSERT: just the message
             } else if (result.columns().equals(List.of("plan"))) {
-                result.rows().forEach(r -> out.println(r[0]));
+                result.rows().forEach(r -> out.println(asciiTrees ? ascii((String) r[0]) : r[0]));
             } else {
                 out.print(result.format());
             }
@@ -126,6 +134,11 @@ public final class Shell {
         if (timer) {
             out.printf(Locale.ROOT, "Time: %.3f ms%n", (System.nanoTime() - start) / 1e6);
         }
+    }
+
+    /** {@code └─ Scan} becomes {@code `- Scan}, {@code ├─} becomes {@code |-} and {@code │} becomes {@code |}. */
+    static String ascii(String planLine) {
+        return planLine.replace("└─", "`-").replace("├─", "|-").replace('│', '|');
     }
 
     private QueryEngine plain() {

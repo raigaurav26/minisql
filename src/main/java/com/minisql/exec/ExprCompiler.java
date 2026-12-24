@@ -69,10 +69,6 @@ public final class ExprCompiler {
         };
     }
 
-    static QueryException notYet(String feature) {
-        return new QueryException(feature + " is not supported yet");
-    }
-
     private static CompiledExpr literal(Expr.Literal l) {
         Object value = Values.fromLiteral(l.value());
         DataType type = value == null ? null : Values.typeOf(value);
