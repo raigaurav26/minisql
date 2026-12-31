@@ -175,6 +175,49 @@ class ExpressionEvalTest {
     }
 
     @Test
+    void textFunctions() {
+        assertEquals("pune", eval("TRIM('  pune  ')"));
+        assertEquals("\tpune", eval("TRIM(' \tpune')"), "only spaces are trimmed");
+        assertEquals("", eval("TRIM('   ')"));
+        assertEquals("ell", eval("SUBSTR('hello', 2, 3)"));
+        assertEquals("llo", eval("SUBSTRING('hello', 3)"));
+        assertEquals("he", eval("SUBSTR('hello', 0, 3)"), "positions before 1 use up the length");
+        assertEquals("", eval("SUBSTR('hello', -5, 2)"));
+        assertEquals("", eval("SUBSTR('hello', 9)"));
+        assertEquals("hello", eval("SUBSTR('hello', 1, 9223372036854775807)"));
+        assertEquals("ुंब", eval("SUBSTR('मुंबई', 2, 3)"), "counts characters like LENGTH");
+        assertEquals("😀b", eval("SUBSTR('a😀b', 2)"), "a surrogate pair is one character");
+        assertEquals("b-b", eval("REPLACE('a-a', 'a', 'b')"));
+        assertEquals("abc", eval("REPLACE('abc', '', 'x')"));
+        assertNull(eval("SUBSTR(NULL, 1)"));
+        assertNull(eval("SUBSTR('abc', NULL)"));
+        assertNull(eval("REPLACE('abc', 'b', NULL)"));
+        assertNull(eval("TRIM(NULL)"));
+    }
+
+    @Test
+    void nullIf() {
+        assertNull(eval("NULLIF(1, 1)"));
+        assertEquals(1L, eval("NULLIF(1, 2)"));
+        assertNull(eval("NULLIF(2, 2.0)"), "INT and DOUBLE compare by value");
+        assertEquals(2.0, eval("NULLIF(2, 3.5)"));
+        assertNull(eval("NULLIF('', '')"));
+        assertEquals("a", eval("NULLIF('a', NULL)"));
+        assertNull(eval("NULLIF(NULL, 1)"));
+        assertNull(eval("NULLIF(0.0, -0.0)"));
+    }
+
+    @Test
+    void textFunctionErrors() {
+        assertEquals("SUBSTR takes 2 or 3 arguments but got 1", fails("SUBSTR('a')").getMessage());
+        assertEquals("SUBSTR start needs INT but got TEXT", fails("SUBSTR('abc', '1')").getMessage());
+        assertEquals("SUBSTR length must not be negative, got -1", fails("SUBSTR('abc', 1, -1)").getMessage());
+        assertEquals("REPLACE needs TEXT but got INT", fails("REPLACE('a', 1, 'b')").getMessage());
+        assertEquals("NULLIF arguments must have the same type, got INT and TEXT", fails("NULLIF(1, 'a')").getMessage());
+        assertEquals("TRIM takes 1 argument but got 0", fails("TRIM()").getMessage());
+    }
+
+    @Test
     void functionErrors() {
         assertEquals("Unknown function FOO", fails("foo(1)").getMessage());
         assertEquals("UPPER takes 1 argument but got 2", fails("UPPER('a', 'b')").getMessage());

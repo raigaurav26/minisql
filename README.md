@@ -46,7 +46,7 @@ System.out.print(result.format());
 | Queries | `SELECT [DISTINCT]`, `WHERE`, `GROUP BY` + `HAVING`, `ORDER BY` (names, aliases, positions, expressions), `LIMIT` / `OFFSET` |
 | Joins | `INNER`, `LEFT`, `CROSS`, `FROM a, b`; hash join for equality conditions, nested-loop join for the rest |
 | Expressions | arithmetic, comparisons, `AND` / `OR` / `NOT` with three-valued `NULL` logic, `LIKE`, `IN`, `BETWEEN`, `IS [NOT] NULL`, `CASE`, `\|\|` |
-| Functions | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (also `DISTINCT`), `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE` |
+| Functions | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX` (also `DISTINCT`), `UPPER`, `LOWER`, `LENGTH`, `TRIM`, `SUBSTR`, `REPLACE`, `ABS`, `ROUND`, `COALESCE`, `NULLIF` |
 | Subqueries | `IN (SELECT ...)`, `EXISTS`, scalar subqueries, `WITH` queries |
 | Writes | `CREATE TABLE`, `INSERT ... VALUES`, `INSERT ... SELECT`, crash-safe file rewrite |
 | Tools | `EXPLAIN`, `EXPLAIN ANALYZE`, interactive shell, benchmark |
@@ -410,7 +410,7 @@ WHERE c.age > (SELECT AVG(age) FROM customers)
 - **`WITH name AS (...)`** defines a named query that the main query, later `WITH` queries and subqueries can read like a table, with or without an alias. A `WITH` name hides a table of the same name. `EXPLAIN` shows it as `CteScan(name)` with the named query's plan below it.
 - **Correlated subqueries** (ones that use a column of the outer query, such as `WHERE o.customer_id = c.id`) are not supported yet, and say so: `Correlated subqueries are not supported yet: the subquery uses c.id from the outer query`.
 
-Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `ABS`, `ROUND`, `COALESCE`.
+Other rules: integer arithmetic raises an error on overflow instead of wrapping around, `7 / 2` is `3` while `7 / 2.0` is `3.5`, and dividing by zero is an error. Built-in functions so far: `UPPER`, `LOWER`, `LENGTH`, `TRIM`, `SUBSTR` (also `SUBSTRING`), `REPLACE`, `ABS`, `ROUND`, `COALESCE`, `NULLIF`. `SUBSTR` uses 1-based character positions like PostgreSQL, so `SUBSTR('hello', 0, 3)` is `'he'`.
 
 ## Interactive shell
 

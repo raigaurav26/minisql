@@ -54,8 +54,17 @@ final class Functions {
                     return v == null ? null : Math.abs((Double) v);
                 }, a.type());
             }
+            case "trim" -> {
+                arity(shown, args, 1, 1);
+                ExprCompiler.requireType(args.get(0).type(), DataType.TEXT, shown);
+                // like standard SQL, TRIM removes spaces only, not tabs or newlines
+                yield unaryText(args.get(0), Functions::trimSpaces, DataType.TEXT);
+            }
+            case "substr", "substring" -> substr(shown, args);
+            case "replace" -> replace(shown, args);
             case "round" -> round(shown, args);
             case "coalesce" -> coalesce(shown, args);
+            case "nullif" -> nullif(shown, args);
             default -> throw new QueryException("Unknown function " + shown);
         };
     }
@@ -96,6 +105,81 @@ final class Functions {
         }, value.type());
     }
 
+    /**
+     * SUBSTR(text, start [, length]) with 1-based positions counted in characters (code points),
+     * like PostgreSQL: positions before 1 use up part of the length, so SUBSTR('abc', 0, 2) is 'a'.
+     */
+    private static CompiledExpr substr(String shown, List<CompiledExpr> args) {
+        arity(shown, args, 2, 3);
+        CompiledExpr text = args.get(0);
+        CompiledExpr start = args.get(1);
+        CompiledExpr length = args.size() == 3 ? args.get(2) : null;
+        ExprCompiler.requireType(text.type(), DataType.TEXT, shown);
+        ExprCompiler.requireType(start.type(), DataType.INT, shown + " start");
+        if (length != null) {
+            ExprCompiler.requireType(length.type(), DataType.INT, shown + " length");
+        }
+        return new CompiledExpr(row -> {
+            Object s = text.evaluate(row);
+            Object from = start.evaluate(row);
+            Object len = length == null ? Long.MAX_VALUE : length.evaluate(row);
+            if (s == null || from == null || len == null) {
+                return null;
+            }
+            long first = (Long) from;
+            long count = (Long) len;
+            if (count < 0) {
+                throw new QueryException(shown + " length must not be negative, got " + count);
+            }
+            String str = (String) s;
+            long chars = str.codePointCount(0, str.length());
+            // end is exclusive; saturate instead of overflowing for huge lengths
+            long end = first > 0 && count > Long.MAX_VALUE - first ? Long.MAX_VALUE : first + count;
+            long lo = Math.max(first, 1) - 1;
+            long hi = Math.min(end - 1, chars);
+            if (hi <= lo) {
+                return "";
+            }
+            int begin = str.offsetByCodePoints(0, (int) lo);
+            return str.substring(begin, str.offsetByCodePoints(begin, (int) (hi - lo)));
+        }, DataType.TEXT);
+    }
+
+    /** REPLACE(text, search, replacement): every occurrence; an empty search changes nothing. */
+    private static CompiledExpr replace(String shown, List<CompiledExpr> args) {
+        arity(shown, args, 3, 3);
+        for (CompiledExpr a : args) {
+            ExprCompiler.requireType(a.type(), DataType.TEXT, shown);
+        }
+        return new CompiledExpr(row -> {
+            Object s = args.get(0).evaluate(row);
+            Object search = args.get(1).evaluate(row);
+            Object with = args.get(2).evaluate(row);
+            if (s == null || search == null || with == null) {
+                return null;
+            }
+            String needle = (String) search;
+            return needle.isEmpty() ? s : ((String) s).replace(needle, (String) with);
+        }, DataType.TEXT);
+    }
+
+    /** NULLIF(a, b): NULL when a = b, otherwise a. INT and DOUBLE compare by value. */
+    private static CompiledExpr nullif(String shown, List<CompiledExpr> args) {
+        arity(shown, args, 2, 2);
+        DataType type = ExprCompiler.unify(shown + " arguments", args);
+        CompiledExpr a = args.get(0);
+        CompiledExpr b = args.get(1);
+        return new CompiledExpr(row -> {
+            Object x = ExprCompiler.widen(a.evaluate(row), type);
+            if (x == null) {
+                return null;
+            }
+            Object y = ExprCompiler.widen(b.evaluate(row), type);
+            boolean same = x instanceof Double dx && y instanceof Double dy ? dx.doubleValue() == dy.doubleValue() : x.equals(y);
+            return same ? null : x;
+        }, type);
+    }
+
     private static CompiledExpr coalesce(String shown, List<CompiledExpr> args) {
         arity(shown, args, 1, Integer.MAX_VALUE);
         DataType type = ExprCompiler.unify(shown + " arguments", args);
@@ -108,6 +192,18 @@ final class Functions {
             }
             return null;
         }, type);
+    }
+
+    private static String trimSpaces(String s) {
+        int from = 0;
+        int to = s.length();
+        while (from < to && s.charAt(from) == ' ') {
+            from++;
+        }
+        while (to > from && s.charAt(to - 1) == ' ') {
+            to--;
+        }
+        return s.substring(from, to);
     }
 
     private static CompiledExpr unaryText(CompiledExpr arg, java.util.function.Function<String, Object> fn, DataType type) {
